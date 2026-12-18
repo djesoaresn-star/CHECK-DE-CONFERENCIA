@@ -3,9 +3,9 @@
 ## 1. Data Invariants
 1. **User Profile Isolation**: A user document at `/users/{userId}` can only be read by its owner (`request.auth.uid == userId`) or an admin. Users cannot self-assign elevated roles (`role` must be `'conferente'` on create and is immutable by non-admins).
 2. **Warehouse Ownership**: Every `/warehouses/{warehouseId}` belongs to an authenticated, email-verified `ownerId`. Only the owner or an admin may read, list, update, or delete it.
-3. **Master Gate on Subcollections**: Every document in `catalogItems`, `stockItems`, `fiscalItems`, and `counts` under `/warehouses/{warehouseId}` MUST reference an existing parent warehouse whose `ownerId == request.auth.uid` (verified via `exists()` and `get()`).
-4. **Strict Keys & No Shadow Fields**: Every write validates exact required keys via `data.keys().hasAll(...)` and forbids extra keys via `data.keys().hasOnly(...)` inside `isValid[Entity](data)`.
-5. **Immutable Identity & Server Timestamps**: `ownerId`, `warehouseId`, `codigo`, and `createdAt` cannot be modified after creation. `createdAt` and `updatedAt` must equal `request.time`.
+3. **Master Gate on Subcollections**: Every document in `catalogItems`, `stockItems`, `fiscalItems`, `snapshots`, `cutHistory`, `settings`, `teamMembers`, and `counts` under `/warehouses/{warehouseId}` MUST reference an existing parent warehouse whose `ownerId == request.auth.uid` (verified via `exists()` and `get()`).
+4. **Strict Keys & No Shadow Fields**: Every write validates exact required keys via `data.keys().hasAll(...)` and forbids extra keys via `data.keys().hasOnly(...)` inside `isValid[Entity](data)`, including bounded `items` arrays (`<= 3000`) on `DatasetSnapshot`.
+5. **Immutable Identity & Server Timestamps**: `ownerId`, `warehouseId`, `codigo`, `snapshotId`, and `createdAt` cannot be modified after creation. `createdAt` and `updatedAt` must equal `request.time`.
 6. **Terminal State Locking**: Once a `PhysicalCount` document reaches `status == 'fechado'`, non-admin users cannot modify or delete it.
 7. **Secure List Queries**: Every `allow list` rule evaluates `resource.data.ownerId == request.auth.uid` (or `isAdmin()`) directly; no blanket `allow list: if isSignedIn();`.
 

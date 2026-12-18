@@ -85,6 +85,33 @@ export interface PhysicalCount {
   updatedAtIso?: string;
 }
 
+export interface CutHistoryEntry {
+  id: string;
+  codigo: string;
+  descricao: string;
+  saidaExigida: number;
+  totalSkusFisico: number;
+  qtdCortar: number;
+  fiscalSkuFechado: number;
+  motivo: string;
+  conferenteNome: string;
+  dateKey: string;
+  recordedAtIso: string;
+}
+
+export interface LocalBackupBundle {
+  version: 1;
+  exportedAtIso: string;
+  meta: WarehouseMeta;
+  branding: BrandingSetting;
+  teamMembers: TeamMember[];
+  catalogItems: CatalogItem[];
+  stockItems: StockItem[];
+  fiscalItems: FiscalItem[];
+  countsMap: Record<string, PhysicalCount>;
+  cutHistory: CutHistoryEntry[];
+}
+
 export interface EnrichedStockRow extends StockItem {
   catalog?: CatalogItem;
   fiscal?: FiscalItem;
@@ -112,6 +139,7 @@ export type ActiveTab =
   | 'disponibilidade'
   | 'conferente'
   | 'divergencias'
+  | 'historico'
   | 'fiscal'
   | 'cadastros'
   | 'relatorios';

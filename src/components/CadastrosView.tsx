@@ -783,15 +783,18 @@ export function CadastrosView({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
-                        Cód. {item.codigo} ·{' '}
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-white leading-snug">
+                        <span className="font-mono-num text-amber-700 dark:text-amber-400">
+                          {item.codigo}
+                        </span>
+                        <span className="text-slate-400 dark:text-slate-500 font-normal mx-1">-</span>
+                        <span>{item.descricao}</span>
+                      </h3>
+                      <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 mt-0.5">
                         {[item.catalog && 'Fatores', item.stock && 'Grade', item.fiscal && 'Fiscal']
                           .filter(Boolean)
-                          .join(' / ')}
+                          .join(' · ')}
                       </div>
-                      <h3 className="text-sm font-semibold text-slate-900 dark:text-white mt-0.5 leading-snug">
-                        {item.descricao}
-                      </h3>
                     </div>
                   </div>
 

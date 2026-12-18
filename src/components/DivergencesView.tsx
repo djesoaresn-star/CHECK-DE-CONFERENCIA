@@ -175,21 +175,21 @@ export function DivergencesView({
                 className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
               >
                 <div className="space-y-1.5 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
-                      Cód. {item.codigo}
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-white leading-snug">
+                    <span className="font-mono-num text-amber-700 dark:text-amber-400">
+                      {item.codigo}
                     </span>
-                    <span aria-hidden="true">·</span>
+                    <span className="text-slate-400 dark:text-slate-500 font-normal mx-1.5">-</span>
+                    <span>{item.descricao}</span>
+                  </h3>
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                     <span>Conferente: {item.conferenteNome}</span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono-num">
                       {item.pallets}P / {item.lastros}L / {item.caixas}Cx
                     </span>
                   </div>
-
-                  <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                    {item.descricao}
-                  </h3>
 
                   <div className="flex flex-wrap items-center gap-4 text-sm pt-1 text-slate-700 dark:text-slate-300">
                     <span>

@@ -102,4 +102,20 @@ export const DIRTY_DOZEN_SCENARIOS: DirtyDozenScenario[] = [
     path: 'users/user_a',
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 13,
+    name: 'Oversized or invalid snapshotId on DatasetSnapshot',
+    operation: 'create',
+    path: 'warehouses/wh_user_b/snapshots/unknown',
+    expected: 'PERMISSION_DENIED',
+    payload: { snapshotId: 'unknown', items: [] },
+  },
+  {
+    id: 14,
+    name: 'Cross-tenant write on CutHistoryEntry',
+    operation: 'create',
+    path: 'warehouses/wh_user_a/cutHistory/2026-12-18_503',
+    expected: 'PERMISSION_DENIED',
+    payload: { id: '2026-12-18_503', ownerId: 'user_b', codigo: '503', qtdCortar: 4 },
+  },
 ];

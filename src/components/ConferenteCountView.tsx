@@ -319,7 +319,7 @@ export function ConferenteCountView({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-mono-num font-semibold text-amber-700 dark:text-amber-400">
-              Item {activeIndex + 1} de {checkItems.length} · Cód. {activeRow.codigo}
+              Item {activeIndex + 1} de {checkItems.length}
             </span>
             <div className="flex items-center gap-1">
               <button
@@ -347,7 +347,11 @@ export function ConferenteCountView({
           </div>
 
           <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-snug">
-            {activeRow.descricao}
+            <span className="font-mono-num text-amber-700 dark:text-amber-400">
+              {activeRow.codigo}
+            </span>
+            <span className="text-slate-400 dark:text-slate-500 font-normal mx-1.5">-</span>
+            <span>{activeRow.descricao}</span>
           </h2>
 
           <div className="text-xs font-mono-num text-slate-500 dark:text-slate-400">

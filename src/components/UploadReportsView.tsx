@@ -3,11 +3,20 @@ import {
   AlertCircle,
   CheckCircle2,
   Clock,
+  Cloud,
+  Download,
   FileSpreadsheet,
+  HardDrive,
   RefreshCw,
   Upload,
 } from 'lucide-react';
-import type { CatalogItem, FiscalItem, StockItem, WarehouseMeta } from '../types/warehouse';
+import type {
+  CatalogItem,
+  FiscalItem,
+  LocalBackupBundle,
+  StockItem,
+  WarehouseMeta,
+} from '../types/warehouse';
 import {
   decodeCsvFile,
   detectCsvType,
@@ -23,10 +32,15 @@ interface UploadReportsViewProps {
   stockCount: number;
   fiscalCount: number;
   isSaving: boolean;
+  isFirebaseConnected: boolean;
+  isOnline: boolean;
+  hasPendingSync: boolean;
   onUploadCatalog: (items: CatalogItem[], fileName: string) => Promise<void>;
   onUploadStock: (items: StockItem[], fileName: string) => Promise<void>;
   onUploadFiscal: (items: FiscalItem[], fileName: string) => Promise<void>;
   onLoadSampleBundle: () => Promise<void>;
+  onExportBackup: () => void;
+  onImportBackup: (bundle: LocalBackupBundle) => Promise<void>;
 }
 
 interface UploadFeedback {
@@ -40,10 +54,15 @@ export function UploadReportsView({
   stockCount,
   fiscalCount,
   isSaving,
+  isFirebaseConnected,
+  isOnline,
+  hasPendingSync,
   onUploadCatalog,
   onUploadStock,
   onUploadFiscal,
   onLoadSampleBundle,
+  onExportBackup,
+  onImportBackup,
 }: UploadReportsViewProps) {
   const [feedback, setFeedback] = useState<UploadFeedback | null>(null);
   const [processingTarget, setProcessingTarget] = useState<string | null>(null);
@@ -52,6 +71,7 @@ export function UploadReportsView({
   const stockInputRef = useRef<HTMLInputElement>(null);
   const cadastroInputRef = useRef<HTMLInputElement>(null);
   const fiscalInputRef = useRef<HTMLInputElement>(null);
+  const backupInputRef = useRef<HTMLInputElement>(null);
 
   async function processFile(file: File, expectedType?: 'stock' | 'cadastro' | 'fiscal') {
     setFeedback(null);
@@ -77,7 +97,7 @@ export function UploadReportsView({
         await onUploadStock(items, file.name);
         setFeedback({
           type: 'success',
-          message: `Grade STOCK_PRODUCT atualizada: ${items.length} produtos carregados de "${file.name}".`,
+          message: `Grade STOCK_PRODUCT atualizada: ${items.length} produtos sincronizados de "${file.name}".`,
         });
       } else if (targetType === 'cadastro') {
         const items = parseCadastroCsv(text);
@@ -87,7 +107,7 @@ export function UploadReportsView({
         await onUploadCatalog(items, file.name);
         setFeedback({
           type: 'success',
-          message: `Cadastro de Fatores atualizado: ${items.length} SKUs carregados de "${file.name}".`,
+          message: `Cadastro de Fatores atualizado: ${items.length} SKUs sincronizados de "${file.name}".`,
         });
       } else if (targetType === 'fiscal') {
         const items = parseFiscal020502Csv(text);
@@ -97,7 +117,7 @@ export function UploadReportsView({
         await onUploadFiscal(items, file.name);
         setFeedback({
           type: 'success',
-          message: `Relatório Fiscal 02.05.02 atualizado: ${items.length} itens processados de "${file.name}".`,
+          message: `Relatório Fiscal 02.05.02 atualizado: ${items.length} itens sincronizados de "${file.name}".`,
         });
       }
     } catch (err) {
@@ -114,6 +134,36 @@ export function UploadReportsView({
     if (!files || files.length === 0) return;
     for (let i = 0; i < files.length; i++) {
       await processFile(files[i]);
+    }
+  }
+
+  async function handleRestoreBackupFile(file: File) {
+    setFeedback(null);
+    setProcessingTarget('backup');
+    try {
+      const raw = await file.text();
+      const parsed = JSON.parse(raw) as Partial<LocalBackupBundle>;
+      if (
+        !parsed ||
+        parsed.version !== 1 ||
+        !Array.isArray(parsed.stockItems) ||
+        !Array.isArray(parsed.catalogItems) ||
+        !Array.isArray(parsed.fiscalItems)
+      ) {
+        throw new Error('Arquivo de backup inválido ou incompatível com o GradeCheck.');
+      }
+      await onImportBackup(parsed as LocalBackupBundle);
+      setFeedback({
+        type: 'success',
+        message: `Backup restaurado com sucesso (${parsed.stockItems.length} itens da grade, ${parsed.catalogItems.length} cadastros e ${(parsed.cutHistory || []).length} registros de corte).`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Falha ao restaurar arquivo de backup JSON.',
+      });
+    } finally {
+      setProcessingTarget(null);
     }
   }
 
@@ -136,7 +186,7 @@ export function UploadReportsView({
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-2xl">
             Importe os arquivos da grade (STOCK_PRODUCT), fatores de pallet/lastro e saldo fiscal
-            02.05.02 para atualizar a checagem de disponibilidade e fechamento.
+            02.05.02. As atualizações sincronizam em tempo real com todos os aparelhos.
           </p>
         </div>
 
@@ -252,7 +302,7 @@ export function UploadReportsView({
         </h2>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-lg mx-auto">
           Selecione ou arraste um ou mais CSVs (STOCK_PRODUCT, Cadastro ou 02.05.02). O sistema
-          identifica automaticamente o formato de cada arquivo pelo cabeçalho.
+          identifica automaticamente o formato e envia em 1 gravação otimizada.
         </p>
         <button
           type="button"
@@ -444,6 +494,61 @@ export function UploadReportsView({
           >
             <Upload className="w-4 h-4" />
             Atualizar 02.05.02
+          </button>
+        </div>
+      </div>
+
+      {/* Hybrid Sync & Zero Data Loss Backup Section */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex items-start gap-3.5 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            {isFirebaseConnected ? <Cloud className="w-5 h-5" /> : <HardDrive className="w-5 h-5" />}
+          </div>
+          <div className="space-y-1 min-w-0">
+            <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+              Sincronização Mista (Firebase + Cache Local + Backup JSON)
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
+              {isFirebaseConnected
+                ? isOnline
+                  ? hasPendingSync
+                    ? 'Enviando alterações para a nuvem Firebase e mantendo cópia local em IndexedDB e navegador.'
+                    : 'Conectado em tempo real via Firebase com cache local offline ativo. Qualquer alteração feita aqui aparece imediatamente nos outros aparelhos.'
+                  : 'Aparelho sem internet no momento. Suas contagens e alterações ficam salvas localmente e serão enviadas ao Firebase assim que a rede retornar.'
+                : 'Modo local ativo: seus relatórios, contagens e histórico ficam salvos no armazenamento local deste aparelho. Faça login com Google para sincronizar entre aparelhos ou exporte o backup abaixo.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <input
+            ref={backupInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) handleRestoreBackupFile(f);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            disabled={isSaving || processingTarget !== null}
+            onClick={onExportBackup}
+            className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors whitespace-nowrap"
+          >
+            <Download className="w-4 h-4" />
+            Exportar Backup (.json)
+          </button>
+          <button
+            type="button"
+            disabled={isSaving || processingTarget !== null}
+            onClick={() => backupInputRef.current?.click()}
+            className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap"
+          >
+            <Upload className="w-4 h-4" />
+            Restaurar Backup (.json)
           </button>
         </div>
       </div>

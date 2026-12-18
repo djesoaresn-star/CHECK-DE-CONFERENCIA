@@ -12,7 +12,6 @@ import {
   setDoc,
   updateDoc,
   where,
-  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -20,12 +19,30 @@ import type {
   BrandingSetting,
   CatalogItem,
   CountStatus,
+  CutHistoryEntry,
   FiscalItem,
   PhysicalCount,
   StockItem,
   TeamMember,
   WarehouseMeta,
 } from '../types/warehouse';
+
+export interface SnapshotSyncPayload {
+  catalog?: { items: CatalogItem[]; fileName: string; updatedAtIso: string };
+  stock?: { items: StockItem[]; fileName: string; updatedAtIso: string };
+  fiscal?: { items: FiscalItem[]; fileName: string; updatedAtIso: string };
+  hasPendingWrites: boolean;
+  fromCache: boolean;
+  snapshotIdsPresent: Set<'catalog' | 'stock' | 'fiscal'>;
+}
+
+export function getLocalDateKey(iso?: string): string {
+  const d = iso ? new Date(iso) : new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
 
 export async function ensureUserAndWarehouse(user: User): Promise<WarehouseMeta> {
   const uid = user.uid;
@@ -126,264 +143,412 @@ export async function updateWarehouseSettings(
   }
 }
 
-export async function fetchWarehouseDatasets(
+function sanitizeCatalogItem(item: CatalogItem) {
+  return {
+    codigo: String(item.codigo).slice(0, 32),
+    descricao: String(item.descricao || item.codigo).slice(0, 200),
+    fatorSku: Number(item.fatorSku) || 1,
+    fatorPallet: Number(item.fatorPallet) || 0,
+    lastro: Number(item.lastro) || 0,
+  };
+}
+
+function sanitizeStockItem(item: StockItem) {
+  return {
+    codigo: String(item.codigo).slice(0, 32),
+    descricao: String(item.descricao || item.codigo).slice(0, 200),
+    unidadeMedida: String(item.unidadeMedida || 'Caixa').slice(0, 32),
+    gradeEstoque: Number(item.gradeEstoque) || 0,
+    gradeCadastrada: Number(item.gradeCadastrada) || 0,
+    reserva: Number(item.reserva) || 0,
+    saida: Number(item.saida) || 0,
+    saldoDisponivel: Number(item.saldoDisponivel) || 0,
+  };
+}
+
+function sanitizeFiscalItem(item: FiscalItem) {
+  return {
+    codigo: String(item.codigo).slice(0, 32),
+    descricao: String(item.descricao || item.codigo).slice(0, 200),
+    unidade: String(item.unidade || 'CX').slice(0, 24),
+    rawDisponivel: String(item.rawDisponivel || '0/0').slice(0, 32),
+    fiscalSkuFechado: Number(item.fiscalSkuFechado) || 0,
+    fiscalUnidadeAvulsa: Number(item.fiscalUnidadeAvulsa) || 0,
+    transitoSku: Number(item.transitoSku) || 0,
+    saldoAtualSku: Number(item.saldoAtualSku) || 0,
+  };
+}
+
+async function writeSnapshotDoc(
   warehouseId: string,
-  uid: string
-): Promise<{
-  catalog: CatalogItem[];
-  stock: StockItem[];
-  fiscal: FiscalItem[];
-  branding: BrandingSetting | null;
-  teamMembers: TeamMember[];
-}> {
+  uid: string,
+  snapshotId: 'catalog' | 'stock' | 'fiscal',
+  items: unknown[],
+  fileName: string,
+  updatedAtIso: string
+): Promise<void> {
+  const path = `warehouses/${warehouseId}/snapshots/${snapshotId}`;
+  const ref = doc(db, `warehouses/${warehouseId}/snapshots`, snapshotId);
+  const boundedItems = items.slice(0, 3000);
   try {
-    const [catSnap, stockSnap, fiscalSnap, brandSnap, teamSnap] = await Promise.all([
-      getDocs(
+    await setDoc(ref, {
+      ownerId: uid,
+      warehouseId,
+      snapshotId,
+      fileName: fileName.slice(0, 200),
+      updatedAtIso: updatedAtIso.slice(0, 64),
+      itemCount: boundedItems.length,
+      items: boundedItems,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveCatalogDataset(
+  warehouseId: string,
+  uid: string,
+  items: CatalogItem[],
+  fileName: string,
+  updatedAtIso: string
+): Promise<void> {
+  const sanitized = items.map(sanitizeCatalogItem);
+  await writeSnapshotDoc(warehouseId, uid, 'catalog', sanitized, fileName, updatedAtIso);
+  await updateWarehouseSettings(warehouseId, {
+    cadastroFileName: fileName.slice(0, 200),
+    cadastroUpdatedAt: updatedAtIso,
+    cadastroCount: sanitized.length,
+  });
+}
+
+export async function saveStockDataset(
+  warehouseId: string,
+  uid: string,
+  items: StockItem[],
+  fileName: string,
+  updatedAtIso: string
+): Promise<void> {
+  const sanitized = items.map(sanitizeStockItem);
+  await writeSnapshotDoc(warehouseId, uid, 'stock', sanitized, fileName, updatedAtIso);
+  await updateWarehouseSettings(warehouseId, {
+    stockFileName: fileName.slice(0, 200),
+    stockUpdatedAt: updatedAtIso,
+    stockCount: sanitized.length,
+  });
+}
+
+export async function saveFiscalDataset(
+  warehouseId: string,
+  uid: string,
+  items: FiscalItem[],
+  fileName: string,
+  updatedAtIso: string
+): Promise<void> {
+  const sanitized = items.map(sanitizeFiscalItem);
+  await writeSnapshotDoc(warehouseId, uid, 'fiscal', sanitized, fileName, updatedAtIso);
+  await updateWarehouseSettings(warehouseId, {
+    fiscalFileName: fileName.slice(0, 200),
+    fiscalUpdatedAt: updatedAtIso,
+    fiscalCount: sanitized.length,
+  });
+}
+
+/**
+ * Checks once at startup whether snapshots already exist.
+ * If snapshots are missing while legacy per-item collections hold previously imported data,
+ * migrates them into compact 1-doc snapshots so zero existing data is ever lost.
+ */
+export async function checkOrMigrateSnapshots(
+  warehouseId: string,
+  uid: string,
+  meta: WarehouseMeta
+): Promise<Set<'catalog' | 'stock' | 'fiscal'>> {
+  const snapPath = `warehouses/${warehouseId}/snapshots`;
+  try {
+    const existingSnaps = await getDocs(
+      query(collection(db, snapPath), where('ownerId', '==', uid), limit(5))
+    );
+    const present = new Set<'catalog' | 'stock' | 'fiscal'>();
+    existingSnaps.docs.forEach((d) => {
+      const sid = d.id;
+      if (sid === 'catalog' || sid === 'stock' || sid === 'fiscal') {
+        present.add(sid);
+      }
+    });
+
+    const nowIso = new Date().toISOString();
+
+    if (!present.has('catalog') && meta.cadastroCount > 0) {
+      const catDocs = await getDocs(
         query(
           collection(db, `warehouses/${warehouseId}/catalogItems`),
           where('ownerId', '==', uid),
-          limit(1000)
+          limit(1500)
         )
-      ),
-      getDocs(
+      );
+      if (!catDocs.empty) {
+        const items = catDocs.docs.map((d) => {
+          const x = d.data();
+          return {
+            codigo: x.codigo,
+            descricao: x.descricao,
+            fatorSku: x.fatorSku,
+            fatorPallet: x.fatorPallet,
+            lastro: x.lastro,
+          } satisfies CatalogItem;
+        });
+        await writeSnapshotDoc(
+          warehouseId,
+          uid,
+          'catalog',
+          items.map(sanitizeCatalogItem),
+          meta.cadastroFileName || 'Cadastro Migrado',
+          meta.cadastroUpdatedAt || nowIso
+        );
+        present.add('catalog');
+      }
+    }
+
+    if (!present.has('stock') && meta.stockCount > 0) {
+      const stockDocs = await getDocs(
         query(
           collection(db, `warehouses/${warehouseId}/stockItems`),
           where('ownerId', '==', uid),
-          limit(1000)
+          limit(1500)
         )
-      ),
-      getDocs(
+      );
+      if (!stockDocs.empty) {
+        const items = stockDocs.docs.map((d) => {
+          const x = d.data();
+          return {
+            codigo: x.codigo,
+            descricao: x.descricao,
+            unidadeMedida: x.unidadeMedida,
+            gradeEstoque: x.gradeEstoque,
+            gradeCadastrada: x.gradeCadastrada,
+            reserva: x.reserva,
+            saida: x.saida,
+            saldoDisponivel: x.saldoDisponivel,
+          } satisfies StockItem;
+        });
+        await writeSnapshotDoc(
+          warehouseId,
+          uid,
+          'stock',
+          items.map(sanitizeStockItem),
+          meta.stockFileName || 'Grade Migrada',
+          meta.stockUpdatedAt || nowIso
+        );
+        present.add('stock');
+      }
+    }
+
+    if (!present.has('fiscal') && meta.fiscalCount > 0) {
+      const fiscalDocs = await getDocs(
         query(
           collection(db, `warehouses/${warehouseId}/fiscalItems`),
           where('ownerId', '==', uid),
-          limit(1000)
+          limit(1500)
         )
-      ),
-      getDoc(doc(db, `warehouses/${warehouseId}/settings`, 'branding')),
-      getDocs(
-        query(
-          collection(db, `warehouses/${warehouseId}/teamMembers`),
-          where('ownerId', '==', uid),
-          limit(200)
-        )
-      ),
-    ]);
+      );
+      if (!fiscalDocs.empty) {
+        const items = fiscalDocs.docs.map((d) => {
+          const x = d.data();
+          return {
+            codigo: x.codigo,
+            descricao: x.descricao,
+            unidade: x.unidade,
+            rawDisponivel: x.rawDisponivel,
+            fiscalSkuFechado: x.fiscalSkuFechado,
+            fiscalUnidadeAvulsa: x.fiscalUnidadeAvulsa,
+            transitoSku: x.transitoSku,
+            saldoAtualSku: x.saldoAtualSku,
+          } satisfies FiscalItem;
+        });
+        await writeSnapshotDoc(
+          warehouseId,
+          uid,
+          'fiscal',
+          items.map(sanitizeFiscalItem),
+          meta.fiscalFileName || '02.05.02 Migrado',
+          meta.fiscalUpdatedAt || nowIso
+        );
+        present.add('fiscal');
+      }
+    }
 
-    const catalog = catSnap.docs.map((d) => {
-      const x = d.data();
-      return {
-        codigo: x.codigo,
-        descricao: x.descricao,
-        fatorSku: x.fatorSku,
-        fatorPallet: x.fatorPallet,
-        lastro: x.lastro,
-      } satisfies CatalogItem;
-    });
+    return present;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, snapPath);
+  }
+}
 
-    const stock = stockSnap.docs.map((d) => {
-      const x = d.data();
-      return {
-        codigo: x.codigo,
-        descricao: x.descricao,
-        unidadeMedida: x.unidadeMedida,
-        gradeEstoque: x.gradeEstoque,
-        gradeCadastrada: x.gradeCadastrada,
-        reserva: x.reserva,
-        saida: x.saida,
-        saldoDisponivel: x.saldoDisponivel,
-      } satisfies StockItem;
-    });
+// --- Real-Time Subscriptions (Bounded & Auth-Gated) ---
 
-    const fiscal = fiscalSnap.docs.map((d) => {
-      const x = d.data();
-      return {
-        codigo: x.codigo,
-        descricao: x.descricao,
-        unidade: x.unidade,
-        rawDisponivel: x.rawDisponivel,
-        fiscalSkuFechado: x.fiscalSkuFechado,
-        fiscalUnidadeAvulsa: x.fiscalUnidadeAvulsa,
-        transitoSku: x.transitoSku,
-        saldoAtualSku: x.saldoAtualSku,
-      } satisfies FiscalItem;
-    });
+export function subscribeWarehouseMeta(
+  warehouseId: string,
+  onData: (meta: WarehouseMeta, metaState: { fromCache: boolean; hasPendingWrites: boolean }) => void
+): Unsubscribe {
+  const path = `warehouses/${warehouseId}`;
+  return onSnapshot(
+    doc(db, 'warehouses', warehouseId),
+    { includeMetadataChanges: true },
+    (docSnap) => {
+      if (!docSnap.exists()) return;
+      const data = docSnap.data();
+      onData(
+        {
+          id: data.id,
+          ownerId: data.ownerId,
+          name: data.name,
+          stockFileName: data.stockFileName,
+          cadastroFileName: data.cadastroFileName,
+          fiscalFileName: data.fiscalFileName,
+          stockUpdatedAt: data.stockUpdatedAt,
+          cadastroUpdatedAt: data.cadastroUpdatedAt,
+          fiscalUpdatedAt: data.fiscalUpdatedAt,
+          maxSkuThreshold: data.maxSkuThreshold ?? 10,
+          onlyWithSaida: data.onlyWithSaida ?? true,
+          stockCount: data.stockCount ?? 0,
+          cadastroCount: data.cadastroCount ?? 0,
+          fiscalCount: data.fiscalCount ?? 0,
+        },
+        {
+          fromCache: docSnap.metadata.fromCache,
+          hasPendingWrites: docSnap.metadata.hasPendingWrites,
+        }
+      );
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+  );
+}
 
-    let branding: BrandingSetting | null = null;
-    if (brandSnap.exists()) {
-      const b = brandSnap.data();
-      branding = {
+export function subscribeDatasetSnapshots(
+  warehouseId: string,
+  uid: string,
+  onData: (payload: SnapshotSyncPayload) => void
+): Unsubscribe {
+  const path = `warehouses/${warehouseId}/snapshots`;
+  const q = query(collection(db, path), where('ownerId', '==', uid), limit(5));
+
+  return onSnapshot(
+    q,
+    { includeMetadataChanges: true },
+    (snapshot) => {
+      const payload: SnapshotSyncPayload = {
+        hasPendingWrites: snapshot.metadata.hasPendingWrites,
+        fromCache: snapshot.metadata.fromCache,
+        snapshotIdsPresent: new Set(),
+      };
+
+      snapshot.docs.forEach((docSnap) => {
+        const d = docSnap.data();
+        const sid = d.snapshotId;
+        if (sid === 'catalog') {
+          payload.snapshotIdsPresent.add('catalog');
+          payload.catalog = {
+            items: Array.isArray(d.items) ? (d.items as CatalogItem[]) : [],
+            fileName: d.fileName || '',
+            updatedAtIso: d.updatedAtIso || '',
+          };
+        } else if (sid === 'stock') {
+          payload.snapshotIdsPresent.add('stock');
+          payload.stock = {
+            items: Array.isArray(d.items) ? (d.items as StockItem[]) : [],
+            fileName: d.fileName || '',
+            updatedAtIso: d.updatedAtIso || '',
+          };
+        } else if (sid === 'fiscal') {
+          payload.snapshotIdsPresent.add('fiscal');
+          payload.fiscal = {
+            items: Array.isArray(d.items) ? (d.items as FiscalItem[]) : [],
+            fileName: d.fileName || '',
+            updatedAtIso: d.updatedAtIso || '',
+          };
+        }
+      });
+
+      onData(payload);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeBrandingSetting(
+  warehouseId: string,
+  uid: string,
+  onData: (branding: BrandingSetting | null) => void
+): Unsubscribe {
+  const path = `warehouses/${warehouseId}/settings`;
+  const q = query(collection(db, path), where('ownerId', '==', uid), limit(5));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const brandDoc = snapshot.docs.find((d) => d.id === 'branding') || snapshot.docs[0];
+      if (!brandDoc) {
+        onData(null);
+        return;
+      }
+      const b = brandDoc.data();
+      onData({
         companyName: b.companyName,
         unitCode: b.unitCode || '',
         logoDataUrl: b.logoDataUrl || '',
-      };
+      });
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
     }
-
-    const teamMembers = teamSnap.docs.map((d) => {
-      const m = d.data();
-      return {
-        id: m.id,
-        nome: m.nome,
-        email: m.email || '',
-        funcao: m.funcao,
-        unidade: m.unidade || '',
-        ativo: Boolean(m.ativo),
-      } satisfies TeamMember;
-    });
-
-    return { catalog, stock, fiscal, branding, teamMembers };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, `warehouses/${warehouseId}/datasets`);
-  }
+  );
 }
 
-export async function saveBrandingSetting(
+export function subscribeTeamMembers(
   warehouseId: string,
   uid: string,
-  branding: BrandingSetting
-): Promise<void> {
-  const path = `warehouses/${warehouseId}/settings/branding`;
-  const ref = doc(db, `warehouses/${warehouseId}/settings`, 'branding');
-  try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      await updateDoc(ref, {
-        companyName: branding.companyName.slice(0, 120),
-        unitCode: branding.unitCode.slice(0, 40),
-        logoDataUrl: branding.logoDataUrl.slice(0, 200000),
-        updatedAt: serverTimestamp(),
+  onData: (members: TeamMember[]) => void
+): Unsubscribe {
+  const path = `warehouses/${warehouseId}/teamMembers`;
+  const q = query(collection(db, path), where('ownerId', '==', uid), limit(200));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const members = snapshot.docs.map((d) => {
+        const m = d.data();
+        return {
+          id: m.id,
+          nome: m.nome,
+          email: m.email || '',
+          funcao: m.funcao,
+          unidade: m.unidade || '',
+          ativo: Boolean(m.ativo),
+        } satisfies TeamMember;
       });
-    } else {
-      await setDoc(ref, {
-        ownerId: uid,
-        companyName: branding.companyName.slice(0, 120),
-        unitCode: branding.unitCode.slice(0, 40),
-        logoDataUrl: branding.logoDataUrl.slice(0, 200000),
-        updatedAt: serverTimestamp(),
-      });
+      onData(members);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function upsertTeamMember(
-  warehouseId: string,
-  uid: string,
-  member: TeamMember
-): Promise<void> {
-  const path = `warehouses/${warehouseId}/teamMembers/${member.id}`;
-  const ref = doc(db, `warehouses/${warehouseId}/teamMembers`, member.id);
-  try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      await updateDoc(ref, {
-        nome: member.nome.slice(0, 120),
-        email: member.email.slice(0, 254),
-        funcao: member.funcao,
-        unidade: member.unidade.slice(0, 40),
-        ativo: member.ativo,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(ref, {
-        ownerId: uid,
-        id: member.id,
-        nome: member.nome.slice(0, 120),
-        email: member.email.slice(0, 254),
-        funcao: member.funcao,
-        unidade: member.unidade.slice(0, 40),
-        ativo: member.ativo,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function deleteTeamMember(warehouseId: string, memberId: string): Promise<void> {
-  const path = `warehouses/${warehouseId}/teamMembers/${memberId}`;
-  try {
-    await deleteDoc(doc(db, `warehouses/${warehouseId}/teamMembers`, memberId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-export async function upsertSingleCatalogItem(
-  warehouseId: string,
-  uid: string,
-  item: CatalogItem
-): Promise<void> {
-  const path = `warehouses/${warehouseId}/catalogItems/${item.codigo}`;
-  try {
-    await setDoc(doc(db, `warehouses/${warehouseId}/catalogItems`, item.codigo), {
-      ownerId: uid,
-      codigo: item.codigo,
-      descricao: item.descricao.slice(0, 200),
-      fatorSku: item.fatorSku,
-      fatorPallet: item.fatorPallet,
-      lastro: item.lastro,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function deleteSingleCatalogItem(warehouseId: string, codigo: string): Promise<void> {
-  const path = `warehouses/${warehouseId}/catalogItems/${codigo}`;
-  try {
-    await deleteDoc(doc(db, `warehouses/${warehouseId}/catalogItems`, codigo));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-export async function upsertSingleStockItem(
-  warehouseId: string,
-  uid: string,
-  item: StockItem
-): Promise<void> {
-  const path = `warehouses/${warehouseId}/stockItems/${item.codigo}`;
-  try {
-    await setDoc(doc(db, `warehouses/${warehouseId}/stockItems`, item.codigo), {
-      ownerId: uid,
-      codigo: item.codigo,
-      descricao: item.descricao.slice(0, 200),
-      unidadeMedida: item.unidadeMedida.slice(0, 32),
-      gradeEstoque: item.gradeEstoque,
-      gradeCadastrada: item.gradeCadastrada,
-      reserva: item.reserva,
-      saida: item.saida,
-      saldoDisponivel: item.saldoDisponivel,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function deleteSingleStockItem(warehouseId: string, codigo: string): Promise<void> {
-  const path = `warehouses/${warehouseId}/stockItems/${codigo}`;
-  try {
-    await deleteDoc(doc(db, `warehouses/${warehouseId}/stockItems`, codigo));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  );
 }
 
 export function subscribePhysicalCounts(
   warehouseId: string,
   uid: string,
-  onData: (counts: Record<string, PhysicalCount>) => void
+  onData: (counts: Record<string, PhysicalCount>, hasPendingWrites: boolean) => void
 ): Unsubscribe {
   const path = `warehouses/${warehouseId}/counts`;
   const q = query(collection(db, path), where('ownerId', '==', uid), limit(500));
 
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snapshot) => {
       const map: Record<string, PhysicalCount> = {};
       snapshot.docs.forEach((docSnap) => {
@@ -404,7 +569,7 @@ export function subscribePhysicalCounts(
           updatedAtIso: d.updatedAt?.toDate ? d.updatedAt.toDate().toISOString() : undefined,
         };
       });
-      onData(map);
+      onData(map, snapshot.metadata.hasPendingWrites);
     },
     (error) => {
       handleFirestoreError(error, OperationType.LIST, path);
@@ -412,176 +577,164 @@ export function subscribePhysicalCounts(
   );
 }
 
-async function commitInChunks(
-  ops: Array<(batch: ReturnType<typeof writeBatch>) => void>,
-  path: string
-) {
-  const CHUNK_SIZE = 400;
-  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
-    const chunk = ops.slice(i, i + CHUNK_SIZE);
-    const batch = writeBatch(db);
-    chunk.forEach((fn) => fn(batch));
-    try {
-      await batch.commit();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, path);
+export function subscribeCutHistory(
+  warehouseId: string,
+  uid: string,
+  onData: (entries: CutHistoryEntry[]) => void
+): Unsubscribe {
+  const path = `warehouses/${warehouseId}/cutHistory`;
+  const q = query(collection(db, path), where('ownerId', '==', uid), limit(300));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: CutHistoryEntry[] = snapshot.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          id: d.id,
+          codigo: d.codigo,
+          descricao: d.descricao,
+          saidaExigida: d.saidaExigida,
+          totalSkusFisico: d.totalSkusFisico,
+          qtdCortar: d.qtdCortar,
+          fiscalSkuFechado: d.fiscalSkuFechado ?? -1,
+          motivo: d.motivo || '',
+          conferenteNome: d.conferenteNome || 'Conferente',
+          dateKey: d.dateKey || '',
+          recordedAtIso: d.recordedAtIso || '',
+        };
+      });
+      list.sort(
+        (a, b) => new Date(b.recordedAtIso).getTime() - new Date(a.recordedAtIso).getTime()
+      );
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
     }
+  );
+}
+
+// --- Quota-Efficient Mutations (Zero Redundant Reads) ---
+
+export async function saveBrandingSetting(
+  warehouseId: string,
+  uid: string,
+  branding: BrandingSetting,
+  isExisting = false
+): Promise<void> {
+  const path = `warehouses/${warehouseId}/settings/branding`;
+  const ref = doc(db, `warehouses/${warehouseId}/settings`, 'branding');
+  const payload = {
+    companyName: branding.companyName.slice(0, 120),
+    unitCode: branding.unitCode.slice(0, 40),
+    logoDataUrl: branding.logoDataUrl.slice(0, 200000),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    if (isExisting) {
+      try {
+        await updateDoc(ref, payload);
+        return;
+      } catch {
+        // Fallback to setDoc if doc didn't exist remotely yet
+      }
+    }
+    await setDoc(ref, {
+      ownerId: uid,
+      ...payload,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
-export async function saveCatalogDataset(
+export async function upsertTeamMember(
   warehouseId: string,
   uid: string,
-  items: CatalogItem[],
-  fileName: string,
-  updatedAtIso: string
+  member: TeamMember,
+  isExisting = false
 ): Promise<void> {
-  const colPath = `warehouses/${warehouseId}/catalogItems`;
-  const ops = items.map((item) => (batch: ReturnType<typeof writeBatch>) => {
-    batch.set(doc(db, colPath, item.codigo), {
+  const path = `warehouses/${warehouseId}/teamMembers/${member.id}`;
+  const ref = doc(db, `warehouses/${warehouseId}/teamMembers`, member.id);
+  const updatePayload = {
+    nome: member.nome.slice(0, 120),
+    email: member.email.slice(0, 254),
+    funcao: member.funcao,
+    unidade: member.unidade.slice(0, 40),
+    ativo: member.ativo,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    if (isExisting) {
+      try {
+        await updateDoc(ref, updatePayload);
+        return;
+      } catch {
+        // Fallback to setDoc
+      }
+    }
+    await setDoc(ref, {
       ownerId: uid,
-      codigo: item.codigo,
-      descricao: item.descricao.slice(0, 200),
-      fatorSku: item.fatorSku,
-      fatorPallet: item.fatorPallet,
-      lastro: item.lastro,
-      updatedAt: serverTimestamp(),
+      id: member.id,
+      ...updatePayload,
+      createdAt: serverTimestamp(),
     });
-  });
-
-  await commitInChunks(ops, colPath);
-  await updateWarehouseSettings(warehouseId, {
-    cadastroFileName: fileName.slice(0, 200),
-    cadastroUpdatedAt: updatedAtIso,
-    cadastroCount: items.length,
-  });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
 }
 
-export async function saveStockDataset(
-  warehouseId: string,
-  uid: string,
-  items: StockItem[],
-  existingCodes: string[],
-  fileName: string,
-  updatedAtIso: string
-): Promise<void> {
-  const colPath = `warehouses/${warehouseId}/stockItems`;
-  const incomingSet = new Set(items.map((i) => i.codigo));
-  const staleCodes = existingCodes.filter((c) => !incomingSet.has(c));
-
-  const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [
-    ...staleCodes.map((code) => (batch: ReturnType<typeof writeBatch>) => {
-      batch.delete(doc(db, colPath, code));
-    }),
-    ...items.map((item) => (batch: ReturnType<typeof writeBatch>) => {
-      batch.set(doc(db, colPath, item.codigo), {
-        ownerId: uid,
-        codigo: item.codigo,
-        descricao: item.descricao.slice(0, 200),
-        unidadeMedida: item.unidadeMedida.slice(0, 32),
-        gradeEstoque: item.gradeEstoque,
-        gradeCadastrada: item.gradeCadastrada,
-        reserva: item.reserva,
-        saida: item.saida,
-        saldoDisponivel: item.saldoDisponivel,
-        updatedAt: serverTimestamp(),
-      });
-    }),
-  ];
-
-  await commitInChunks(ops, colPath);
-  await updateWarehouseSettings(warehouseId, {
-    stockFileName: fileName.slice(0, 200),
-    stockUpdatedAt: updatedAtIso,
-    stockCount: items.length,
-  });
-}
-
-export async function saveFiscalDataset(
-  warehouseId: string,
-  uid: string,
-  items: FiscalItem[],
-  existingCodes: string[],
-  fileName: string,
-  updatedAtIso: string
-): Promise<void> {
-  const colPath = `warehouses/${warehouseId}/fiscalItems`;
-  const incomingSet = new Set(items.map((i) => i.codigo));
-  const staleCodes = existingCodes.filter((c) => !incomingSet.has(c));
-
-  const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [
-    ...staleCodes.map((code) => (batch: ReturnType<typeof writeBatch>) => {
-      batch.delete(doc(db, colPath, code));
-    }),
-    ...items.map((item) => (batch: ReturnType<typeof writeBatch>) => {
-      batch.set(doc(db, colPath, item.codigo), {
-        ownerId: uid,
-        codigo: item.codigo,
-        descricao: item.descricao.slice(0, 200),
-        unidade: item.unidade.slice(0, 24),
-        rawDisponivel: item.rawDisponivel.slice(0, 32),
-        fiscalSkuFechado: item.fiscalSkuFechado,
-        fiscalUnidadeAvulsa: item.fiscalUnidadeAvulsa,
-        transitoSku: item.transitoSku,
-        saldoAtualSku: item.saldoAtualSku,
-        updatedAt: serverTimestamp(),
-      });
-    }),
-  ];
-
-  await commitInChunks(ops, colPath);
-  await updateWarehouseSettings(warehouseId, {
-    fiscalFileName: fileName.slice(0, 200),
-    fiscalUpdatedAt: updatedAtIso,
-    fiscalCount: items.length,
-  });
+export async function deleteTeamMember(warehouseId: string, memberId: string): Promise<void> {
+  const path = `warehouses/${warehouseId}/teamMembers/${memberId}`;
+  try {
+    await deleteDoc(doc(db, `warehouses/${warehouseId}/teamMembers`, memberId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 export async function upsertPhysicalCount(
   warehouseId: string,
   uid: string,
-  count: PhysicalCount
+  count: PhysicalCount,
+  isExisting = false
 ): Promise<void> {
   const path = `warehouses/${warehouseId}/counts/${count.codigo}`;
   const ref = doc(db, `warehouses/${warehouseId}/counts`, count.codigo);
+  const updatePayload = {
+    descricao: count.descricao.slice(0, 200),
+    pallets: count.pallets,
+    lastros: count.lastros,
+    caixas: count.caixas,
+    totalSkusFisico: count.totalSkusFisico,
+    saldoSistema: count.saldoSistema,
+    divergencia: count.divergencia,
+    qtdCortar: count.qtdCortar,
+    status: count.status,
+    motivo: count.motivo.slice(0, 300),
+    conferenteNome: count.conferenteNome.slice(0, 120),
+    updatedAt: serverTimestamp(),
+  };
 
   try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      await updateDoc(ref, {
-        descricao: count.descricao.slice(0, 200),
-        pallets: count.pallets,
-        lastros: count.lastros,
-        caixas: count.caixas,
-        totalSkusFisico: count.totalSkusFisico,
-        saldoSistema: count.saldoSistema,
-        divergencia: count.divergencia,
-        qtdCortar: count.qtdCortar,
-        status: count.status,
-        motivo: count.motivo.slice(0, 300),
-        conferenteNome: count.conferenteNome.slice(0, 120),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(ref, {
-        ownerId: uid,
-        warehouseId,
-        codigo: count.codigo,
-        descricao: count.descricao.slice(0, 200),
-        pallets: count.pallets,
-        lastros: count.lastros,
-        caixas: count.caixas,
-        totalSkusFisico: count.totalSkusFisico,
-        saldoSistema: count.saldoSistema,
-        divergencia: count.divergencia,
-        qtdCortar: count.qtdCortar,
-        status: count.status,
-        motivo: count.motivo.slice(0, 300),
-        conferenteNome: count.conferenteNome.slice(0, 120),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    if (isExisting) {
+      try {
+        await updateDoc(ref, updatePayload);
+        return;
+      } catch {
+        // Fallback to create if doc was deleted remotely
+      }
     }
+    await setDoc(ref, {
+      ownerId: uid,
+      warehouseId,
+      codigo: count.codigo,
+      ...updatePayload,
+      createdAt: serverTimestamp(),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -594,6 +747,61 @@ export async function deletePhysicalCount(
   const path = `warehouses/${warehouseId}/counts/${codigo}`;
   try {
     await deleteDoc(doc(db, `warehouses/${warehouseId}/counts`, codigo));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function upsertCutHistoryEntry(
+  warehouseId: string,
+  uid: string,
+  entry: CutHistoryEntry,
+  isExisting = false
+): Promise<void> {
+  const path = `warehouses/${warehouseId}/cutHistory/${entry.id}`;
+  const ref = doc(db, `warehouses/${warehouseId}/cutHistory`, entry.id);
+  const updatePayload = {
+    descricao: entry.descricao.slice(0, 200),
+    saidaExigida: entry.saidaExigida,
+    totalSkusFisico: entry.totalSkusFisico,
+    qtdCortar: entry.qtdCortar,
+    fiscalSkuFechado: entry.fiscalSkuFechado,
+    motivo: entry.motivo.slice(0, 300),
+    conferenteNome: entry.conferenteNome.slice(0, 120),
+    dateKey: entry.dateKey.slice(0, 16),
+    recordedAtIso: entry.recordedAtIso.slice(0, 64),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    if (isExisting) {
+      try {
+        await updateDoc(ref, updatePayload);
+        return;
+      } catch {
+        // Fallback to setDoc
+      }
+    }
+    await setDoc(ref, {
+      ownerId: uid,
+      warehouseId,
+      id: entry.id,
+      codigo: entry.codigo.slice(0, 32),
+      ...updatePayload,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCutHistoryEntry(
+  warehouseId: string,
+  entryId: string
+): Promise<void> {
+  const path = `warehouses/${warehouseId}/cutHistory/${entryId}`;
+  try {
+    await deleteDoc(doc(db, `warehouses/${warehouseId}/cutHistory`, entryId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

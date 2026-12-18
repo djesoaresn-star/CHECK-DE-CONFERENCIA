@@ -191,6 +191,58 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidDatasetSnapshot(data) {
+      return data.keys().hasAll([
+          'ownerId', 'warehouseId', 'snapshotId', 'fileName', 'updatedAtIso',
+          'itemCount', 'items', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'warehouseId', 'snapshotId', 'fileName', 'updatedAtIso',
+          'itemCount', 'items', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        isValidId(data.warehouseId) &&
+        data.snapshotId in ['catalog', 'stock', 'fiscal'] &&
+        data.fileName is string && data.fileName.size() <= 200 &&
+        data.updatedAtIso is string && data.updatedAtIso.size() <= 64 &&
+        data.itemCount is int && data.itemCount >= 0 && data.itemCount <= 3000 &&
+        data.items is list && data.items.size() <= 3000 &&
+        (data.items.size() == 0 || (
+          data.items[0] is map &&
+          data.items[0].codigo is string &&
+          data.items[0].descricao is string
+        )) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCutHistoryEntry(data) {
+      return data.keys().hasAll([
+          'ownerId', 'warehouseId', 'id', 'codigo', 'descricao', 'saidaExigida',
+          'totalSkusFisico', 'qtdCortar', 'fiscalSkuFechado', 'motivo',
+          'conferenteNome', 'dateKey', 'recordedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'warehouseId', 'id', 'codigo', 'descricao', 'saidaExigida',
+          'totalSkusFisico', 'qtdCortar', 'fiscalSkuFechado', 'motivo',
+          'conferenteNome', 'dateKey', 'recordedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        isValidId(data.warehouseId) &&
+        isValidId(data.id) &&
+        isValidId(data.codigo) && data.codigo.size() <= 32 &&
+        data.descricao is string && data.descricao.size() >= 1 && data.descricao.size() <= 200 &&
+        (data.saidaExigida is int || data.saidaExigida is float) && data.saidaExigida >= 0 &&
+        (data.totalSkusFisico is int || data.totalSkusFisico is float) && data.totalSkusFisico >= 0 &&
+        (data.qtdCortar is int || data.qtdCortar is float) && data.qtdCortar >= 0 &&
+        (data.fiscalSkuFechado is int || data.fiscalSkuFechado is float) &&
+        data.motivo is string && data.motivo.size() <= 300 &&
+        data.conferenteNome is string && data.conferenteNome.size() >= 1 && data.conferenteNome.size() <= 120 &&
+        data.dateKey is string && data.dateKey.size() >= 8 && data.dateKey.size() <= 16 &&
+        data.recordedAtIso is string && data.recordedAtIso.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
     match /admins/{adminId} {
       allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
@@ -427,6 +479,70 @@ service cloud.firestore {
         allow delete: if isVerified() && isValidId(warehouseId) && isValidId(codigo) &&
           (existing().ownerId == request.auth.uid || isAdmin()) &&
           (existing().status != 'fechado' || isAdmin()) &&
+          isWarehouseOwner(warehouseId);
+      }
+
+      match /snapshots/{snapshotId} {
+        allow get: if isSignedIn() && isValidId(warehouseId) && isValidId(snapshotId) &&
+          (existing().ownerId == request.auth.uid || isAdmin());
+        allow list: if isSignedIn() &&
+          (existing().ownerId == request.auth.uid || isAdmin());
+        allow create: if isVerified() && isValidId(warehouseId) && isValidId(snapshotId) &&
+          isValidDatasetSnapshot(incoming()) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().warehouseId == warehouseId &&
+          incoming().snapshotId == snapshotId &&
+          incoming().updatedAt == request.time &&
+          isWarehouseOwner(warehouseId);
+        allow update: if isVerified() && isValidId(warehouseId) && isValidId(snapshotId) &&
+          isValidDatasetSnapshot(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().warehouseId == existing().warehouseId &&
+          incoming().snapshotId == existing().snapshotId &&
+          incoming().updatedAt == request.time &&
+          (existing().ownerId == request.auth.uid || isAdmin()) &&
+          isWarehouseOwner(warehouseId) && (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fileName', 'updatedAtIso', 'itemCount', 'items', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified() && isValidId(warehouseId) && isValidId(snapshotId) &&
+          (existing().ownerId == request.auth.uid || isAdmin()) &&
+          isWarehouseOwner(warehouseId);
+      }
+
+      match /cutHistory/{entryId} {
+        allow get: if isSignedIn() && isValidId(warehouseId) && isValidId(entryId) &&
+          (existing().ownerId == request.auth.uid || isAdmin());
+        allow list: if isSignedIn() &&
+          (existing().ownerId == request.auth.uid || isAdmin());
+        allow create: if isVerified() && isValidId(warehouseId) && isValidId(entryId) &&
+          isValidCutHistoryEntry(incoming()) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().warehouseId == warehouseId &&
+          incoming().id == entryId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isWarehouseOwner(warehouseId);
+        allow update: if isVerified() && isValidId(warehouseId) && isValidId(entryId) &&
+          isValidCutHistoryEntry(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().warehouseId == existing().warehouseId &&
+          incoming().id == existing().id &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (existing().ownerId == request.auth.uid || isAdmin()) &&
+          isWarehouseOwner(warehouseId) && (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'descricao', 'saidaExigida', 'totalSkusFisico', 'qtdCortar',
+              'fiscalSkuFechado', 'motivo', 'conferenteNome', 'dateKey',
+              'recordedAtIso', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerified() && isValidId(warehouseId) && isValidId(entryId) &&
+          (existing().ownerId == request.auth.uid || isAdmin()) &&
           isWarehouseOwner(warehouseId);
       }
     }

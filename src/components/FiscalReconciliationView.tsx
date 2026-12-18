@@ -374,11 +374,12 @@ export function FiscalReconciliationView({
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
-                    Cód. {row.codigo}
-                  </div>
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-white leading-snug">
-                    {row.descricao}
+                    <span className="font-mono-num text-amber-700 dark:text-amber-400">
+                      {row.codigo}
+                    </span>
+                    <span className="text-slate-400 dark:text-slate-500 font-normal mx-1">-</span>
+                    <span>{row.descricao}</span>
                   </h3>
                 </div>
                 <div

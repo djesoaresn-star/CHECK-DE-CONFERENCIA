@@ -394,13 +394,20 @@ export function AvailabilityCheckView({
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <span className="text-xs font-mono-num font-semibold text-slate-500 dark:text-slate-400">
-                          Cód. {row.codigo}
-                          {fiscalSku !== undefined ? ` · Fiscal ${fiscalSku}` : ''}
-                        </span>
-                        <h3 className="text-sm font-semibold text-slate-900 dark:text-white leading-snug line-clamp-2 mt-0.5">
-                          {row.descricao}
+                        <h3 className="text-sm font-semibold text-slate-900 dark:text-white leading-snug line-clamp-2">
+                          <span className="font-mono-num text-amber-700 dark:text-amber-400">
+                            {row.codigo}
+                          </span>
+                          <span className="text-slate-400 dark:text-slate-500 font-normal mx-1">
+                            -
+                          </span>
+                          <span>{row.descricao}</span>
                         </h3>
+                        {fiscalSku !== undefined && (
+                          <span className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 block mt-0.5">
+                            Fiscal 02.05.02: {fiscalSku}
+                          </span>
+                        )}
                       </div>
                       <button
                         type="button"

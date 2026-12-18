@@ -445,6 +445,150 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DatasetSnapshot": {
+      "title": "DatasetSnapshot",
+      "description": "Compact single-document snapshot holding an entire CSV dataset (catalog, stock, or fiscal) for minimal reads/writes and instant real-time sync",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "warehouseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "snapshotId": {
+          "type": "string",
+          "enum": ["catalog", "stock", "fiscal"]
+        },
+        "fileName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "updatedAtIso": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "itemCount": {
+          "type": "integer"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "warehouseId",
+        "snapshotId",
+        "fileName",
+        "updatedAtIso",
+        "itemCount",
+        "items",
+        "updatedAt"
+      ]
+    },
+    "CutHistoryEntry": {
+      "title": "CutHistoryEntry",
+      "description": "Historical record of required SKU cuts for root-cause and improvement analysis",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "warehouseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "codigo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "descricao": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "saidaExigida": {
+          "type": "number"
+        },
+        "totalSkusFisico": {
+          "type": "number"
+        },
+        "qtdCortar": {
+          "type": "number"
+        },
+        "fiscalSkuFechado": {
+          "type": "number"
+        },
+        "motivo": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "conferenteNome": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "dateKey": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "recordedAtIso": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "warehouseId",
+        "id",
+        "codigo",
+        "descricao",
+        "saidaExigida",
+        "totalSkusFisico",
+        "qtdCortar",
+        "fiscalSkuFechado",
+        "motivo",
+        "conferenteNome",
+        "dateKey",
+        "recordedAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -463,6 +607,14 @@
     "/warehouses/{warehouseId}/teamMembers/{memberId}": {
       "schema": { "$ref": "#/entities/TeamMember" },
       "description": "Registered warehouse conferentes, supervisors, and coordinators"
+    },
+    "/warehouses/{warehouseId}/snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/DatasetSnapshot" },
+      "description": "Compact single-document dataset snapshots (catalog, stock, fiscal) for quota-efficient real-time sync"
+    },
+    "/warehouses/{warehouseId}/cutHistory/{entryId}": {
+      "schema": { "$ref": "#/entities/CutHistoryEntry" },
+      "description": "Historical cut log entries for recurring shortage and improvement analysis"
     },
     "/warehouses/{warehouseId}/catalogItems/{codigo}": {
       "schema": { "$ref": "#/entities/CatalogItem" },

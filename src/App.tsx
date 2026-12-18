@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   AlertTriangle,
   ChevronRight,
   ClipboardCheck,
+  Cloud,
+  CloudOff,
   FileSpreadsheet,
   FolderPlus,
   FolderUp,
+  History,
   ListChecks,
   LogIn,
   LogOut,
@@ -22,27 +25,32 @@ import {
 import { AvailabilityCheckView } from './components/AvailabilityCheckView';
 import { CadastrosView } from './components/CadastrosView';
 import { ConferenteCountView } from './components/ConferenteCountView';
+import { CutHistoryView } from './components/CutHistoryView';
 import { DivergencesView } from './components/DivergencesView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FiscalReconciliationView } from './components/FiscalReconciliationView';
 import { UploadReportsView } from './components/UploadReportsView';
 import { auth, googleProvider } from './lib/firebase';
 import {
+  checkOrMigrateSnapshots,
+  deleteCutHistoryEntry,
   deletePhysicalCount,
-  deleteSingleCatalogItem,
-  deleteSingleStockItem,
   deleteTeamMember,
   ensureUserAndWarehouse,
-  fetchWarehouseDatasets,
+  getLocalDateKey,
   saveBrandingSetting,
   saveCatalogDataset,
   saveFiscalDataset,
   saveStockDataset,
+  subscribeBrandingSetting,
+  subscribeCutHistory,
+  subscribeDatasetSnapshots,
   subscribePhysicalCounts,
+  subscribeTeamMembers,
+  subscribeWarehouseMeta,
   updateWarehouseSettings,
+  upsertCutHistoryEntry,
   upsertPhysicalCount,
-  upsertSingleCatalogItem,
-  upsertSingleStockItem,
   upsertTeamMember,
 } from './services/warehouseService';
 import type {
@@ -50,8 +58,10 @@ import type {
   BrandingSetting,
   CatalogItem,
   CountStatus,
+  CutHistoryEntry,
   EnrichedStockRow,
   FiscalItem,
+  LocalBackupBundle,
   PhysicalCount,
   StockItem,
   TeamMember,
@@ -79,6 +89,7 @@ const DEFAULT_BRANDING: BrandingSetting = {
 const BRANDING_CACHE_KEY = 'gradecheck_branding_v1';
 const TEAM_CACHE_KEY = 'gradecheck_team_v1';
 const THEME_CACHE_KEY = 'gradecheck_theme_v1';
+const WORKSPACE_MIRROR_KEY = 'gradecheck_workspace_mirror_v1';
 
 function readCachedBranding(): BrandingSetting {
   try {
@@ -103,6 +114,37 @@ function readCachedTeam(): TeamMember[] {
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
+  }
+}
+
+function readWorkspaceMirror(): LocalBackupBundle | null {
+  try {
+    const raw = localStorage.getItem(WORKSPACE_MIRROR_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalBackupBundle>;
+    if (!parsed || parsed.version !== 1) return null;
+    return {
+      version: 1,
+      exportedAtIso: parsed.exportedAtIso || '',
+      meta: parsed.meta || DEFAULT_META,
+      branding: parsed.branding || DEFAULT_BRANDING,
+      teamMembers: Array.isArray(parsed.teamMembers) ? parsed.teamMembers : [],
+      catalogItems: Array.isArray(parsed.catalogItems) ? parsed.catalogItems : [],
+      stockItems: Array.isArray(parsed.stockItems) ? parsed.stockItems : [],
+      fiscalItems: Array.isArray(parsed.fiscalItems) ? parsed.fiscalItems : [],
+      countsMap: parsed.countsMap && typeof parsed.countsMap === 'object' ? parsed.countsMap : {},
+      cutHistory: Array.isArray(parsed.cutHistory) ? parsed.cutHistory : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeWorkspaceMirror(bundle: LocalBackupBundle) {
+  try {
+    localStorage.setItem(WORKSPACE_MIRROR_KEY, JSON.stringify(bundle));
+  } catch {
+    // Ignore storage quota errors cleanly
   }
 }
 
@@ -139,6 +181,11 @@ function WarehouseApp() {
   const [demoMode, setDemoMode] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [hasPendingSync, setHasPendingSync] = useState(false);
+
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
       return localStorage.getItem(THEME_CACHE_KEY) === 'dark';
@@ -157,11 +204,26 @@ function WarehouseApp() {
   const [stockItems, setStockItems] = useState<StockItem[]>([]);
   const [fiscalItems, setFiscalItems] = useState<FiscalItem[]>([]);
   const [countsMap, setCountsMap] = useState<Record<string, PhysicalCount>>({});
+  const [cutHistory, setCutHistory] = useState<CutHistoryEntry[]>([]);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('disponibilidade');
   const [selectedCodigo, setSelectedCodigo] = useState<string | null>(null);
   const [loadingData, setLoadingData] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+
+  const hasExistingBrandingDocRef = useRef(false);
+  const hydratedWorkspaceRef = useRef(false);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -183,124 +245,258 @@ function WarehouseApp() {
     return unsub;
   }, []);
 
-  // Load Firestore data only when authenticated
+  // Persist local hybrid mirror whenever workspace data changes after initial hydration
+  useEffect(() => {
+    if (!hydratedWorkspaceRef.current) return;
+    if (!user && !demoMode) return;
+    writeWorkspaceMirror({
+      version: 1,
+      exportedAtIso: new Date().toISOString(),
+      meta,
+      branding,
+      teamMembers,
+      catalogItems,
+      stockItems,
+      fiscalItems,
+      countsMap,
+      cutHistory,
+    });
+  }, [
+    user,
+    demoMode,
+    meta,
+    branding,
+    teamMembers,
+    catalogItems,
+    stockItems,
+    fiscalItems,
+    countsMap,
+    cutHistory,
+  ]);
+
+  // Real-time multi-device Firestore subscriptions + one-time legacy migration/seeding
   useEffect(() => {
     if (!authReady || !user) return;
     let active = true;
-    let unsubCounts: (() => void) | undefined;
+    const unsubs: Array<() => void> = [];
 
-    async function initWorkspace(currentUser: User) {
+    async function initRealtimeWorkspace(currentUser: User) {
       setLoadingData(true);
       try {
         const whMeta = await ensureUserAndWarehouse(currentUser);
         if (!active) return;
         setMeta(whMeta);
 
-        const datasets = await fetchWarehouseDatasets(whMeta.id, currentUser.uid);
+        // Hydrate immediately from local mirror while Firestore stream connects so zero flicker or data gap occurs
+        const localMirror = readWorkspaceMirror();
+        if (
+          localMirror &&
+          (localMirror.stockItems.length > 0 ||
+            localMirror.catalogItems.length > 0 ||
+            localMirror.fiscalItems.length > 0)
+        ) {
+          setCatalogItems(localMirror.catalogItems);
+          setStockItems(localMirror.stockItems);
+          setFiscalItems(localMirror.fiscalItems);
+          setCountsMap(localMirror.countsMap);
+          setCutHistory(localMirror.cutHistory);
+        }
+
+        const presentSnapshots = await checkOrMigrateSnapshots(
+          whMeta.id,
+          currentUser.uid,
+          whMeta
+        );
         if (!active) return;
 
-        if (datasets.branding) {
-          setBranding(datasets.branding);
-          try {
-            localStorage.setItem(BRANDING_CACHE_KEY, JSON.stringify(datasets.branding));
-          } catch {
-            // Ignore
-          }
-        }
-        setTeamMembers(datasets.teamMembers);
-
-        // If brand new warehouse with no reports yet, auto-seed the 3 bundled Ambev reports once
-        if (
-          datasets.stock.length === 0 &&
-          datasets.catalog.length === 0 &&
-          datasets.fiscal.length === 0
-        ) {
-          const sample = await loadBundledSampleData();
-          if (!active) return;
+        // If brand new warehouse with zero snapshots anywhere, seed either local mirror (if user imported before login) or bundled Ambev files (3 writes total)
+        if (presentSnapshots.size === 0) {
           const nowIso = new Date().toISOString();
-          setCatalogItems(sample.catalog);
-          setStockItems(sample.stock);
-          setFiscalItems(sample.fiscal);
-          await Promise.all([
-            saveCatalogDataset(
-              whMeta.id,
-              currentUser.uid,
-              sample.catalog,
-              SAMPLE_FILES.cadastro.name,
-              nowIso
-            ),
-            saveStockDataset(
-              whMeta.id,
-              currentUser.uid,
-              sample.stock,
-              [],
-              SAMPLE_FILES.stock.name,
-              nowIso
-            ),
-            saveFiscalDataset(
-              whMeta.id,
-              currentUser.uid,
-              sample.fiscal,
-              [],
-              SAMPLE_FILES.fiscal.name,
-              nowIso
-            ),
-          ]);
-          if (active) {
-            setMeta((prev) => ({
-              ...prev,
-              cadastroFileName: SAMPLE_FILES.cadastro.name,
-              stockFileName: SAMPLE_FILES.stock.name,
-              fiscalFileName: SAMPLE_FILES.fiscal.name,
-              cadastroUpdatedAt: nowIso,
-              stockUpdatedAt: nowIso,
-              fiscalUpdatedAt: nowIso,
-              cadastroCount: sample.catalog.length,
-              stockCount: sample.stock.length,
-              fiscalCount: sample.fiscal.length,
-            }));
+          if (
+            localMirror &&
+            (localMirror.stockItems.length > 0 ||
+              localMirror.catalogItems.length > 0 ||
+              localMirror.fiscalItems.length > 0)
+          ) {
+            await Promise.all([
+              localMirror.catalogItems.length > 0
+                ? saveCatalogDataset(
+                    whMeta.id,
+                    currentUser.uid,
+                    localMirror.catalogItems,
+                    localMirror.meta.cadastroFileName || 'Cadastro Local',
+                    localMirror.meta.cadastroUpdatedAt || nowIso
+                  )
+                : Promise.resolve(),
+              localMirror.stockItems.length > 0
+                ? saveStockDataset(
+                    whMeta.id,
+                    currentUser.uid,
+                    localMirror.stockItems,
+                    localMirror.meta.stockFileName || 'Grade Local',
+                    localMirror.meta.stockUpdatedAt || nowIso
+                  )
+                : Promise.resolve(),
+              localMirror.fiscalItems.length > 0
+                ? saveFiscalDataset(
+                    whMeta.id,
+                    currentUser.uid,
+                    localMirror.fiscalItems,
+                    localMirror.meta.fiscalFileName || '02.05.02 Local',
+                    localMirror.meta.fiscalUpdatedAt || nowIso
+                  )
+                : Promise.resolve(),
+            ]);
+          } else {
+            const sample = await loadBundledSampleData();
+            if (!active) return;
+            setCatalogItems(sample.catalog);
+            setStockItems(sample.stock);
+            setFiscalItems(sample.fiscal);
+            await Promise.all([
+              saveCatalogDataset(
+                whMeta.id,
+                currentUser.uid,
+                sample.catalog,
+                SAMPLE_FILES.cadastro.name,
+                nowIso
+              ),
+              saveStockDataset(
+                whMeta.id,
+                currentUser.uid,
+                sample.stock,
+                SAMPLE_FILES.stock.name,
+                nowIso
+              ),
+              saveFiscalDataset(
+                whMeta.id,
+                currentUser.uid,
+                sample.fiscal,
+                SAMPLE_FILES.fiscal.name,
+                nowIso
+              ),
+            ]);
           }
-        } else {
-          setCatalogItems(datasets.catalog);
-          setStockItems(datasets.stock);
-          setFiscalItems(datasets.fiscal);
         }
 
-        unsubCounts = subscribePhysicalCounts(whMeta.id, currentUser.uid, (nextCounts) => {
-          if (active) setCountsMap(nextCounts);
-        });
+        if (!active) return;
+        hydratedWorkspaceRef.current = true;
+
+        // 1. Live Warehouse Metadata
+        unsubs.push(
+          subscribeWarehouseMeta(whMeta.id, (nextMeta, metaFlags) => {
+            if (!active) return;
+            setMeta(nextMeta);
+            if (metaFlags.hasPendingWrites) setHasPendingSync(true);
+          })
+        );
+
+        // 2. Live Dataset Snapshots (3 compact docs max -> instant sync across devices)
+        unsubs.push(
+          subscribeDatasetSnapshots(whMeta.id, currentUser.uid, (payload) => {
+            if (!active) return;
+            if (payload.catalog) setCatalogItems(payload.catalog.items);
+            if (payload.stock) setStockItems(payload.stock.items);
+            if (payload.fiscal) setFiscalItems(payload.fiscal.items);
+            setHasPendingSync(payload.hasPendingWrites);
+          })
+        );
+
+        // 3. Live Branding (Logo + Company Name)
+        unsubs.push(
+          subscribeBrandingSetting(whMeta.id, currentUser.uid, (nextBranding) => {
+            if (!active || !nextBranding) return;
+            hasExistingBrandingDocRef.current = true;
+            setBranding(nextBranding);
+            try {
+              localStorage.setItem(BRANDING_CACHE_KEY, JSON.stringify(nextBranding));
+            } catch {
+              // Ignore
+            }
+          })
+        );
+
+        // 4. Live Team Members
+        unsubs.push(
+          subscribeTeamMembers(whMeta.id, currentUser.uid, (members) => {
+            if (!active) return;
+            setTeamMembers(members);
+            try {
+              localStorage.setItem(TEAM_CACHE_KEY, JSON.stringify(members));
+            } catch {
+              // Ignore
+            }
+          })
+        );
+
+        // 5. Live Physical Counts
+        unsubs.push(
+          subscribePhysicalCounts(whMeta.id, currentUser.uid, (nextCounts, pending) => {
+            if (!active) return;
+            setCountsMap(nextCounts);
+            setHasPendingSync(pending);
+          })
+        );
+
+        // 6. Live Cut History Report
+        unsubs.push(
+          subscribeCutHistory(whMeta.id, currentUser.uid, (entries) => {
+            if (!active) return;
+            setCutHistory(entries);
+          })
+        );
       } finally {
         if (active) setLoadingData(false);
       }
     }
 
-    initWorkspace(user);
+    initRealtimeWorkspace(user);
     return () => {
       active = false;
-      if (unsubCounts) unsubCounts();
+      unsubs.forEach((fn) => fn());
     };
   }, [authReady, user]);
 
   async function enterDemoMode() {
     setLoadingData(true);
     try {
-      const sample = await loadBundledSampleData();
-      const nowIso = new Date().toISOString();
-      setCatalogItems(sample.catalog);
-      setStockItems(sample.stock);
-      setFiscalItems(sample.fiscal);
-      setMeta({
-        ...DEFAULT_META,
-        cadastroFileName: SAMPLE_FILES.cadastro.name,
-        stockFileName: SAMPLE_FILES.stock.name,
-        fiscalFileName: SAMPLE_FILES.fiscal.name,
-        cadastroUpdatedAt: nowIso,
-        stockUpdatedAt: nowIso,
-        fiscalUpdatedAt: nowIso,
-        cadastroCount: sample.catalog.length,
-        stockCount: sample.stock.length,
-        fiscalCount: sample.fiscal.length,
-      });
+      const mirror = readWorkspaceMirror();
+      if (
+        mirror &&
+        (mirror.stockItems.length > 0 ||
+          mirror.catalogItems.length > 0 ||
+          mirror.fiscalItems.length > 0 ||
+          Object.keys(mirror.countsMap).length > 0 ||
+          mirror.cutHistory.length > 0)
+      ) {
+        setMeta(mirror.meta);
+        setBranding(mirror.branding);
+        setTeamMembers(mirror.teamMembers);
+        setCatalogItems(mirror.catalogItems);
+        setStockItems(mirror.stockItems);
+        setFiscalItems(mirror.fiscalItems);
+        setCountsMap(mirror.countsMap);
+        setCutHistory(mirror.cutHistory);
+      } else {
+        const sample = await loadBundledSampleData();
+        const nowIso = new Date().toISOString();
+        setCatalogItems(sample.catalog);
+        setStockItems(sample.stock);
+        setFiscalItems(sample.fiscal);
+        setMeta({
+          ...DEFAULT_META,
+          cadastroFileName: SAMPLE_FILES.cadastro.name,
+          stockFileName: SAMPLE_FILES.stock.name,
+          fiscalFileName: SAMPLE_FILES.fiscal.name,
+          cadastroUpdatedAt: nowIso,
+          stockUpdatedAt: nowIso,
+          fiscalUpdatedAt: nowIso,
+          cadastroCount: sample.catalog.length,
+          stockCount: sample.stock.length,
+          fiscalCount: sample.fiscal.length,
+        });
+      }
+      hydratedWorkspaceRef.current = true;
       setDemoMode(true);
     } finally {
       setLoadingData(false);
@@ -319,11 +515,13 @@ function WarehouseApp() {
   }
 
   async function handleSignOut() {
+    hydratedWorkspaceRef.current = false;
     await signOut(auth);
     setCatalogItems([]);
     setStockItems([]);
     setFiscalItems([]);
     setCountsMap({});
+    setCutHistory([]);
     setDemoMode(false);
     setMeta(DEFAULT_META);
   }
@@ -407,7 +605,6 @@ function WarehouseApp() {
     setIsSaving(true);
     const nowIso = new Date().toISOString();
     try {
-      const existingCodes = stockItems.map((s) => s.codigo);
       setStockItems(items);
       setMeta((prev) => ({
         ...prev,
@@ -416,7 +613,7 @@ function WarehouseApp() {
         stockCount: items.length,
       }));
       if (user) {
-        await saveStockDataset(meta.id, user.uid, items, existingCodes, fileName, nowIso);
+        await saveStockDataset(meta.id, user.uid, items, fileName, nowIso);
       }
     } finally {
       setIsSaving(false);
@@ -427,7 +624,6 @@ function WarehouseApp() {
     setIsSaving(true);
     const nowIso = new Date().toISOString();
     try {
-      const existingCodes = fiscalItems.map((f) => f.codigo);
       setFiscalItems(items);
       setMeta((prev) => ({
         ...prev,
@@ -436,7 +632,7 @@ function WarehouseApp() {
         fiscalCount: items.length,
       }));
       if (user) {
-        await saveFiscalDataset(meta.id, user.uid, items, existingCodes, fileName, nowIso);
+        await saveFiscalDataset(meta.id, user.uid, items, fileName, nowIso);
       }
     } finally {
       setIsSaving(false);
@@ -448,8 +644,6 @@ function WarehouseApp() {
     const nowIso = new Date().toISOString();
     try {
       const sample = await loadBundledSampleData();
-      const prevStockCodes = stockItems.map((s) => s.codigo);
-      const prevFiscalCodes = fiscalItems.map((f) => f.codigo);
       setCatalogItems(sample.catalog);
       setStockItems(sample.stock);
       setFiscalItems(sample.fiscal);
@@ -478,7 +672,6 @@ function WarehouseApp() {
             meta.id,
             user.uid,
             sample.stock,
-            prevStockCodes,
             SAMPLE_FILES.stock.name,
             nowIso
           ),
@@ -486,7 +679,6 @@ function WarehouseApp() {
             meta.id,
             user.uid,
             sample.fiscal,
-            prevFiscalCodes,
             SAMPLE_FILES.fiscal.name,
             nowIso
           ),
@@ -505,17 +697,54 @@ function WarehouseApp() {
   }
 
   async function handleSaveCount(count: PhysicalCount) {
+    const isExistingCount = Boolean(countsMap[count.codigo]);
     setCountsMap((prev) => ({ ...prev, [count.codigo]: count }));
+
+    const recordedAtIso = count.updatedAtIso || new Date().toISOString();
+    const dateKey = getLocalDateKey(recordedAtIso);
+    const historyId = `${dateKey}_${count.codigo}`;
+    const existingHistory = cutHistory.some((h) => h.id === historyId);
+    const fiscalMatch = fiscalItems.find((f) => f.codigo === count.codigo);
+
+    let historyEntry: CutHistoryEntry | null = null;
+    if (count.qtdCortar > 0) {
+      historyEntry = {
+        id: historyId,
+        codigo: count.codigo,
+        descricao: count.descricao,
+        saidaExigida: count.saldoSistema,
+        totalSkusFisico: count.totalSkusFisico,
+        qtdCortar: count.qtdCortar,
+        fiscalSkuFechado: fiscalMatch ? fiscalMatch.fiscalSkuFechado : -1,
+        motivo: count.motivo,
+        conferenteNome: count.conferenteNome,
+        dateKey,
+        recordedAtIso,
+      };
+      setCutHistory((prev) => {
+        const filtered = prev.filter((h) => h.id !== historyId);
+        return [historyEntry!, ...filtered];
+      });
+    } else if (existingHistory) {
+      setCutHistory((prev) => prev.filter((h) => h.id !== historyId));
+    }
+
     if (user) {
-      await upsertPhysicalCount(meta.id, user.uid, count);
+      await upsertPhysicalCount(meta.id, user.uid, count, isExistingCount);
+      if (historyEntry) {
+        await upsertCutHistoryEntry(meta.id, user.uid, historyEntry, existingHistory);
+      } else if (existingHistory) {
+        await deleteCutHistoryEntry(meta.id, historyId);
+      }
     }
   }
 
   async function handleUpdateCountStatus(count: PhysicalCount, nextStatus: CountStatus) {
     const updated: PhysicalCount = { ...count, status: nextStatus };
+    const isExistingCount = Boolean(countsMap[count.codigo]);
     setCountsMap((prev) => ({ ...prev, [count.codigo]: updated }));
     if (user) {
-      await upsertPhysicalCount(meta.id, user.uid, updated);
+      await upsertPhysicalCount(meta.id, user.uid, updated, isExistingCount);
     }
   }
 
@@ -530,25 +759,44 @@ function WarehouseApp() {
     }
   }
 
-  async function handleSaveProduct(catalog: CatalogItem, stock?: StockItem) {
-    setCatalogItems((prev) => {
-      const exists = prev.some((c) => c.codigo === catalog.codigo);
-      return exists
-        ? prev.map((c) => (c.codigo === catalog.codigo ? catalog : c))
-        : [catalog, ...prev];
-    });
-    if (stock) {
-      setStockItems((prev) => {
-        const exists = prev.some((s) => s.codigo === stock.codigo);
-        return exists
-          ? prev.map((s) => (s.codigo === stock.codigo ? stock : s))
-          : [stock, ...prev];
-      });
-    }
+  async function handleDeleteCutHistoryEntry(id: string) {
+    setCutHistory((prev) => prev.filter((h) => h.id !== id));
     if (user) {
-      await upsertSingleCatalogItem(meta.id, user.uid, catalog);
-      if (stock) {
-        await upsertSingleStockItem(meta.id, user.uid, stock);
+      await deleteCutHistoryEntry(meta.id, id);
+    }
+  }
+
+  async function handleSaveProduct(catalog: CatalogItem, stock?: StockItem) {
+    const nextCatalog = catalogItems.some((c) => c.codigo === catalog.codigo)
+      ? catalogItems.map((c) => (c.codigo === catalog.codigo ? catalog : c))
+      : [catalog, ...catalogItems];
+
+    const nextStock = stock
+      ? stockItems.some((s) => s.codigo === stock.codigo)
+        ? stockItems.map((s) => (s.codigo === stock.codigo ? stock : s))
+        : [stock, ...stockItems]
+      : null;
+
+    const nowIso = new Date().toISOString();
+    setCatalogItems(nextCatalog);
+    if (nextStock) setStockItems(nextStock);
+
+    if (user) {
+      await saveCatalogDataset(
+        meta.id,
+        user.uid,
+        nextCatalog,
+        meta.cadastroFileName || 'Cadastro Avulso',
+        nowIso
+      );
+      if (nextStock) {
+        await saveStockDataset(
+          meta.id,
+          user.uid,
+          nextStock,
+          meta.stockFileName || 'Grade Atualizada',
+          nowIso
+        );
       }
     }
   }
@@ -556,18 +804,38 @@ function WarehouseApp() {
   async function handleDeleteProduct(codigo: string) {
     const hadCat = catalogItems.some((c) => c.codigo === codigo);
     const hadStock = stockItems.some((s) => s.codigo === codigo);
-    setCatalogItems((prev) => prev.filter((c) => c.codigo !== codigo));
-    setStockItems((prev) => prev.filter((s) => s.codigo !== codigo));
+    const nextCatalog = catalogItems.filter((c) => c.codigo !== codigo);
+    const nextStock = stockItems.filter((s) => s.codigo !== codigo);
+    const nowIso = new Date().toISOString();
+
+    setCatalogItems(nextCatalog);
+    setStockItems(nextStock);
     if (user) {
-      if (hadCat) await deleteSingleCatalogItem(meta.id, codigo);
-      if (hadStock) await deleteSingleStockItem(meta.id, codigo);
+      if (hadCat) {
+        await saveCatalogDataset(
+          meta.id,
+          user.uid,
+          nextCatalog,
+          meta.cadastroFileName || 'Cadastro Atualizado',
+          nowIso
+        );
+      }
+      if (hadStock) {
+        await saveStockDataset(
+          meta.id,
+          user.uid,
+          nextStock,
+          meta.stockFileName || 'Grade Atualizada',
+          nowIso
+        );
+      }
     }
   }
 
   async function handleSaveTeamMember(member: TeamMember) {
+    const isExisting = teamMembers.some((m) => m.id === member.id);
     setTeamMembers((prev) => {
-      const exists = prev.some((m) => m.id === member.id);
-      const next = exists
+      const next = isExisting
         ? prev.map((m) => (m.id === member.id ? member : m))
         : [...prev, member];
       try {
@@ -578,7 +846,7 @@ function WarehouseApp() {
       return next;
     });
     if (user) {
-      await upsertTeamMember(meta.id, user.uid, member);
+      await upsertTeamMember(meta.id, user.uid, member, isExisting);
     }
   }
 
@@ -605,7 +873,109 @@ function WarehouseApp() {
       // Ignore
     }
     if (user) {
-      await saveBrandingSetting(meta.id, user.uid, next);
+      await saveBrandingSetting(meta.id, user.uid, next, hasExistingBrandingDocRef.current);
+      hasExistingBrandingDocRef.current = true;
+    }
+  }
+
+  function handleExportBackup() {
+    const bundle: LocalBackupBundle = {
+      version: 1,
+      exportedAtIso: new Date().toISOString(),
+      meta,
+      branding,
+      teamMembers,
+      catalogItems,
+      stockItems,
+      fiscalItems,
+      countsMap,
+      cutHistory,
+    };
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+      type: 'application/json;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `gradecheck_backup_${getLocalDateKey()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleImportBackup(bundle: LocalBackupBundle) {
+    setIsSaving(true);
+    const nowIso = new Date().toISOString();
+    try {
+      setCatalogItems(bundle.catalogItems);
+      setStockItems(bundle.stockItems);
+      setFiscalItems(bundle.fiscalItems);
+      setCountsMap(bundle.countsMap || {});
+      setCutHistory(bundle.cutHistory || []);
+      if (bundle.branding) setBranding(bundle.branding);
+      if (Array.isArray(bundle.teamMembers)) setTeamMembers(bundle.teamMembers);
+      setMeta((prev) => ({
+        ...prev,
+        ...bundle.meta,
+        id: user ? prev.id : bundle.meta?.id || prev.id,
+        ownerId: user ? user.uid : bundle.meta?.ownerId || prev.ownerId,
+      }));
+
+      if (user) {
+        await Promise.all([
+          saveCatalogDataset(
+            meta.id,
+            user.uid,
+            bundle.catalogItems,
+            bundle.meta?.cadastroFileName || 'Backup Restaurado',
+            bundle.meta?.cadastroUpdatedAt || nowIso
+          ),
+          saveStockDataset(
+            meta.id,
+            user.uid,
+            bundle.stockItems,
+            bundle.meta?.stockFileName || 'Backup Restaurado',
+            bundle.meta?.stockUpdatedAt || nowIso
+          ),
+          saveFiscalDataset(
+            meta.id,
+            user.uid,
+            bundle.fiscalItems,
+            bundle.meta?.fiscalFileName || 'Backup Restaurado',
+            bundle.meta?.fiscalUpdatedAt || nowIso
+          ),
+          ...(bundle.branding
+            ? [
+                saveBrandingSetting(
+                  meta.id,
+                  user.uid,
+                  bundle.branding,
+                  hasExistingBrandingDocRef.current
+                ),
+              ]
+            : []),
+          ...(bundle.teamMembers || []).map((member) =>
+            upsertTeamMember(
+              meta.id,
+              user.uid,
+              member,
+              teamMembers.some((tm) => tm.id === member.id)
+            )
+          ),
+          ...Object.values(bundle.countsMap || {}).map((c) =>
+            upsertPhysicalCount(meta.id, user.uid, c, Boolean(countsMap[c.codigo]))
+          ),
+          ...(bundle.cutHistory || []).map((entry) =>
+            upsertCutHistoryEntry(
+              meta.id,
+              user.uid,
+              entry,
+              cutHistory.some((h) => h.id === entry.id)
+            )
+          ),
+        ]);
+      }
+    } finally {
+      setIsSaving(false);
     }
   }
 
@@ -649,14 +1019,14 @@ function WarehouseApp() {
 
           <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
             Controle de disponibilidade da grade Ambev, contagem física do conferente em Pallet,
-            Lastro e Caixa, registro de cortes e conciliação fiscal 02.05.02 para web e celular.
+            Lastro e Caixa, histórico de cortes e conciliação fiscal 02.05.02 em tempo real.
           </p>
 
           <div className="space-y-2 text-sm text-slate-700 dark:text-slate-300 border-t border-b border-slate-100 dark:border-slate-800 py-4">
-            <div>• Checagem da Coluna H (do menor para o maior, até 10 SKUs)</div>
-            <div>• Filtro de saídas na Coluna G para foco nos itens relevantes</div>
-            <div>• Cálculo automático de Pallet + Lastro + Caixa para SKU</div>
-            <div>• Cruzamento Grade vs Estoque Fiscal 02.05.02 (Coluna L)</div>
+            <div>• Sincronização em tempo real entre computador e celular</div>
+            <div>• Cache offline e cópia local para zero perda de dados</div>
+            <div>• Contagem Pallet + Lastro + Caixa comparada à Saída (Coluna G)</div>
+            <div>• Relatório de histórico de cortes e oportunidades de melhoria</div>
           </div>
 
           {authError && (
@@ -682,7 +1052,7 @@ function WarehouseApp() {
               className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 text-sm font-medium rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
             >
               <FileSpreadsheet className="w-4 h-4" />
-              {loadingData ? 'Carregando arquivos...' : 'Testar Agora com Arquivos Base Ambev'}
+              {loadingData ? 'Carregando arquivos...' : 'Entrar no Modo Local / Demonstração'}
             </button>
           </div>
         </div>
@@ -722,6 +1092,14 @@ function WarehouseApp() {
       badge: cutAlertsCount > 0 ? cutAlertsCount : undefined,
     },
     {
+      id: 'historico',
+      label: 'Histórico de Cortes',
+      mobileLabel: 'Histórico',
+      icon: History,
+      iconBoxClass: 'bg-purple-500/15 text-purple-400 border-purple-500/25',
+      badge: cutHistory.length > 0 ? cutHistory.length : undefined,
+    },
+    {
       id: 'fiscal',
       label: 'Conciliação 02.05.02',
       mobileLabel: '02.05.02',
@@ -756,7 +1134,21 @@ function WarehouseApp() {
     .map((n) => n[0]?.toUpperCase() || '')
     .join('');
 
-  const mobileBottomItems = sidebarNavItems.slice(0, 5);
+  const mobileBottomItems = [
+    sidebarNavItems[0],
+    sidebarNavItems[1],
+    sidebarNavItems[2],
+    sidebarNavItems[3],
+    sidebarNavItems[6],
+  ];
+
+  const syncLabel = !user
+    ? 'Salvo Local'
+    : !isOnline
+      ? 'Offline · Local'
+      : hasPendingSync || isSaving
+        ? 'Sincronizando...'
+        : 'Tempo Real';
 
   function renderSidebarContent(isMobileDrawer: boolean) {
     const collapsed = !isMobileDrawer && sidebarCollapsed;
@@ -803,7 +1195,7 @@ function WarehouseApp() {
           )}
         </div>
 
-        {/* Collaborator Profile Card (Inspired by reference screenshot) */}
+        {/* Collaborator Profile Card */}
         {!collapsed && (
           <div className="p-3.5">
             <div className="bg-[#111A2E] border border-slate-800 rounded-2xl p-3.5 space-y-3">
@@ -825,9 +1217,8 @@ function WarehouseApp() {
               </div>
 
               <div className="flex items-center gap-2 text-[10px] font-semibold uppercase">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                  Ativo
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 shrink-0">
+                  {syncLabel}
                 </span>
                 <span className="px-2.5 py-1 rounded-md bg-slate-900 border border-slate-700/80 text-slate-300 truncate">
                   {branding.unitCode || 'CDD PRINCIPAL'}
@@ -1012,6 +1403,24 @@ function WarehouseApp() {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => setActiveTab('relatorios')}
+              title="Status da sincronização e backup"
+              className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                !user || !isOnline
+                  ? 'bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300'
+                  : 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-300'
+              }`}
+            >
+              {user && isOnline ? (
+                <Cloud className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <CloudOff className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="hidden xs:inline sm:inline">{syncLabel}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setDarkMode(!darkMode)}
               aria-label={darkMode ? 'Tema claro' : 'Tema escuro'}
               className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
@@ -1049,16 +1458,16 @@ function WarehouseApp() {
         <main className="flex-1 w-full max-w-[1320px] mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-5 pb-24 lg:pb-10">
           {loadingData ? (
             <div className="space-y-4">
-              <div className="h-8 w-64 bg-slate-200 dark:bg-slate-800 rounded animate-pulse" />
+              <div className="h-8 w-64 bg-slate-200 dark:bg-slate-800 rounded" />
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 {[1, 2, 3, 4].map((i) => (
                   <div
                     key={i}
-                    className="h-24 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl animate-pulse"
+                    className="h-24 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl"
                   />
                 ))}
               </div>
-              <div className="h-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl animate-pulse" />
+              <div className="h-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl" />
             </div>
           ) : (
             <>
@@ -1100,6 +1509,14 @@ function WarehouseApp() {
                 />
               )}
 
+              {activeTab === 'historico' && (
+                <CutHistoryView
+                  entries={cutHistory}
+                  onDeleteEntry={handleDeleteCutHistoryEntry}
+                  onGoToConferente={() => setActiveTab('conferente')}
+                />
+              )}
+
               {activeTab === 'fiscal' && (
                 <FiscalReconciliationView
                   stockItems={stockItems}
@@ -1130,10 +1547,15 @@ function WarehouseApp() {
                   stockCount={stockItems.length}
                   fiscalCount={fiscalItems.length}
                   isSaving={isSaving}
+                  isFirebaseConnected={Boolean(user)}
+                  isOnline={isOnline}
+                  hasPendingSync={hasPendingSync}
                   onUploadCatalog={handleUploadCatalog}
                   onUploadStock={handleUploadStock}
                   onUploadFiscal={handleUploadFiscal}
                   onLoadSampleBundle={handleLoadSampleBundle}
+                  onExportBackup={handleExportBackup}
+                  onImportBackup={handleImportBackup}
                 />
               )}
             </>
