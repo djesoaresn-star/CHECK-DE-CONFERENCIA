@@ -1,0 +1,117 @@
+export type CountStatus = 'pendente' | 'conferido' | 'divergente' | 'cortado' | 'fechado';
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  role: 'conferente' | 'supervisor';
+}
+
+export interface WarehouseMeta {
+  id: string;
+  ownerId: string;
+  name: string;
+  stockFileName?: string;
+  cadastroFileName?: string;
+  fiscalFileName?: string;
+  stockUpdatedAt?: string;
+  cadastroUpdatedAt?: string;
+  fiscalUpdatedAt?: string;
+  maxSkuThreshold: number;
+  onlyWithSaida: boolean;
+  stockCount: number;
+  cadastroCount: number;
+  fiscalCount: number;
+}
+
+export interface BrandingSetting {
+  companyName: string;
+  unitCode: string;
+  logoDataUrl: string;
+}
+
+export interface TeamMember {
+  id: string;
+  nome: string;
+  email: string;
+  funcao: 'conferente' | 'supervisor' | 'coordenador';
+  unidade: string;
+  ativo: boolean;
+}
+
+export interface CatalogItem {
+  codigo: string;
+  descricao: string;
+  fatorSku: number;
+  fatorPallet: number;
+  lastro: number;
+}
+
+export interface StockItem {
+  codigo: string;
+  descricao: string;
+  unidadeMedida: string;
+  gradeEstoque: number;
+  gradeCadastrada: number;
+  reserva: number;
+  saida: number;
+  saldoDisponivel: number;
+}
+
+export interface FiscalItem {
+  codigo: string;
+  descricao: string;
+  unidade: string;
+  rawDisponivel: string;
+  fiscalSkuFechado: number;
+  fiscalUnidadeAvulsa: number;
+  transitoSku: number;
+  saldoAtualSku: number;
+}
+
+export interface PhysicalCount {
+  codigo: string;
+  descricao: string;
+  pallets: number;
+  lastros: number;
+  caixas: number;
+  totalSkusFisico: number;
+  saldoSistema: number;
+  divergencia: number;
+  qtdCortar: number;
+  status: CountStatus;
+  motivo: string;
+  conferenteNome: string;
+  updatedAtIso?: string;
+}
+
+export interface EnrichedStockRow extends StockItem {
+  catalog?: CatalogItem;
+  fiscal?: FiscalItem;
+  physicalCount?: PhysicalCount;
+}
+
+export interface FiscalComparisonRow {
+  codigo: string;
+  descricao: string;
+  unidade: string;
+  gradeCadastrada: number;
+  reserva: number;
+  saida: number;
+  saldoDisponivelGrade: number;
+  rawFiscalDisponivel: string;
+  fiscalSkuFechado: number;
+  transitoSku: number;
+  saldoAtualFiscalSku: number;
+  diferencaVsGrade: number;
+  diferencaVsDisponivel: number;
+  statusFiscal: 'conciliado' | 'ruptura_fiscal' | 'saldo_negativo' | 'sem_grade' | 'sem_fiscal';
+}
+
+export type ActiveTab =
+  | 'disponibilidade'
+  | 'conferente'
+  | 'divergencias'
+  | 'fiscal'
+  | 'cadastros'
+  | 'relatorios';

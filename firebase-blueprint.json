@@ -1,0 +1,484 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated warehouse operator or supervisor profile",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "role": {
+          "type": "string",
+          "enum": ["conferente", "supervisor"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "Warehouse": {
+      "title": "Warehouse",
+      "description": "Warehouse operational workspace holding uploaded report metadata, timestamps, and filter settings",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "stockFileName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "cadastroFileName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "fiscalFileName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "stockUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "cadastroUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "fiscalUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "maxSkuThreshold": {
+          "type": "integer"
+        },
+        "onlyWithSaida": {
+          "type": "boolean"
+        },
+        "stockCount": {
+          "type": "integer"
+        },
+        "cadastroCount": {
+          "type": "integer"
+        },
+        "fiscalCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "maxSkuThreshold",
+        "onlyWithSaida",
+        "stockCount",
+        "cadastroCount",
+        "fiscalCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BrandingSetting": {
+      "title": "BrandingSetting",
+      "description": "Company display name, unit code, and custom logo image data URL",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "unitCode": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "logoDataUrl": {
+          "type": "string",
+          "maxLength": 200000
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "companyName", "unitCode", "logoDataUrl", "updatedAt"]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Registered warehouse team member / operator",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nome": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "funcao": {
+          "type": "string",
+          "enum": ["conferente", "supervisor", "coordenador"]
+        },
+        "unidade": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "ativo": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "id", "nome", "email", "funcao", "unidade", "ativo", "createdAt", "updatedAt"]
+    },
+    "CatalogItem": {
+      "title": "CatalogItem",
+      "description": "Product master data with SKU, Pallet, and Lastro conversion factors",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "codigo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "descricao": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "fatorSku": {
+          "type": "number"
+        },
+        "fatorPallet": {
+          "type": "number"
+        },
+        "lastro": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "codigo", "descricao", "fatorSku", "fatorPallet", "lastro", "updatedAt"]
+    },
+    "StockItem": {
+      "title": "StockItem",
+      "description": "Grade stock availability line item from STOCK_PRODUCT report",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "codigo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "descricao": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "unidadeMedida": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "gradeEstoque": {
+          "type": "number"
+        },
+        "gradeCadastrada": {
+          "type": "number"
+        },
+        "reserva": {
+          "type": "number"
+        },
+        "saida": {
+          "type": "number"
+        },
+        "saldoDisponivel": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "codigo",
+        "descricao",
+        "unidadeMedida",
+        "gradeEstoque",
+        "gradeCadastrada",
+        "reserva",
+        "saida",
+        "saldoDisponivel",
+        "updatedAt"
+      ]
+    },
+    "FiscalItem": {
+      "title": "FiscalItem",
+      "description": "Fiscal stock balance line item from 02.05.02 Column L",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "codigo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "descricao": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "unidade": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "rawDisponivel": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "fiscalSkuFechado": {
+          "type": "number"
+        },
+        "fiscalUnidadeAvulsa": {
+          "type": "number"
+        },
+        "transitoSku": {
+          "type": "number"
+        },
+        "saldoAtualSku": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "codigo",
+        "descricao",
+        "unidade",
+        "rawDisponivel",
+        "fiscalSkuFechado",
+        "fiscalUnidadeAvulsa",
+        "transitoSku",
+        "saldoAtualSku",
+        "updatedAt"
+      ]
+    },
+    "PhysicalCount": {
+      "title": "PhysicalCount",
+      "description": "Physical inventory count by Pallet, Lastro, and Caixa with cut and divergence alerts",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "warehouseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "codigo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "descricao": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "pallets": {
+          "type": "number"
+        },
+        "lastros": {
+          "type": "number"
+        },
+        "caixas": {
+          "type": "number"
+        },
+        "totalSkusFisico": {
+          "type": "number"
+        },
+        "saldoSistema": {
+          "type": "number"
+        },
+        "divergencia": {
+          "type": "number"
+        },
+        "qtdCortar": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pendente", "conferido", "divergente", "cortado", "fechado"]
+        },
+        "motivo": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "conferenteNome": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "warehouseId",
+        "codigo",
+        "descricao",
+        "pallets",
+        "lastros",
+        "caixas",
+        "totalSkusFisico",
+        "saldoSistema",
+        "divergencia",
+        "qtdCortar",
+        "status",
+        "motivo",
+        "conferenteNome",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private operator profile isolated per authenticated user"
+    },
+    "/warehouses/{warehouseId}": {
+      "schema": { "$ref": "#/entities/Warehouse" },
+      "description": "Warehouse workspace configuration and uploaded report metadata"
+    },
+    "/warehouses/{warehouseId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/BrandingSetting" },
+      "description": "Warehouse branding configuration including company logo"
+    },
+    "/warehouses/{warehouseId}/teamMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Registered warehouse conferentes, supervisors, and coordinators"
+    },
+    "/warehouses/{warehouseId}/catalogItems/{codigo}": {
+      "schema": { "$ref": "#/entities/CatalogItem" },
+      "description": "Master conversion factors (Fator SKU, Fator Pallet, Lastro)"
+    },
+    "/warehouses/{warehouseId}/stockItems/{codigo}": {
+      "schema": { "$ref": "#/entities/StockItem" },
+      "description": "Uploaded STOCK_PRODUCT grade stock rows"
+    },
+    "/warehouses/{warehouseId}/fiscalItems/{codigo}": {
+      "schema": { "$ref": "#/entities/FiscalItem" },
+      "description": "Uploaded 02.05.02 fiscal balance rows (Column L closed SKUs)"
+    },
+    "/warehouses/{warehouseId}/counts/{codigo}": {
+      "schema": { "$ref": "#/entities/PhysicalCount" },
+      "description": "Physical count records, divergences, and cut alerts entered by conferentes"
+    }
+  }
+}

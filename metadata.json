@@ -1,0 +1,6 @@
+{
+  "name": "GradeCheck Armazém",
+  "description": "Plataforma mobile e web para checagem de disponibilidade de grade, contagem física por pallet/lastro/caixa, registro de divergências e conciliação fiscal 02.05.02.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
