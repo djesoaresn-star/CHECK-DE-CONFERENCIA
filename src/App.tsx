@@ -33,7 +33,10 @@ import { UploadReportsView } from './components/UploadReportsView';
 import { auth, googleProvider } from './lib/firebase';
 import {
   checkOrMigrateSnapshots,
+  clearAllPhysicalCounts,
+  createDailyClosingRecord,
   deleteCutHistoryEntry,
+  deleteDailyClosingRecord,
   deletePhysicalCount,
   deleteTeamMember,
   ensureUserAndWarehouse,
@@ -43,6 +46,7 @@ import {
   saveFiscalDataset,
   saveStockDataset,
   subscribeBrandingSetting,
+  subscribeClosingHistory,
   subscribeCutHistory,
   subscribeDatasetSnapshots,
   subscribePhysicalCounts,
@@ -59,6 +63,7 @@ import type {
   CatalogItem,
   CountStatus,
   CutHistoryEntry,
+  DailyClosingRecord,
   EnrichedStockRow,
   FiscalItem,
   LocalBackupBundle,
@@ -67,6 +72,7 @@ import type {
   TeamMember,
   WarehouseMeta,
 } from './types/warehouse';
+import { exportDailyCheckPdf } from './utils/pdfReport';
 import { loadBundledSampleData, SAMPLE_FILES } from './utils/sampleLoader';
 
 const DEFAULT_META: WarehouseMeta = {
@@ -134,6 +140,7 @@ function readWorkspaceMirror(): LocalBackupBundle | null {
       fiscalItems: Array.isArray(parsed.fiscalItems) ? parsed.fiscalItems : [],
       countsMap: parsed.countsMap && typeof parsed.countsMap === 'object' ? parsed.countsMap : {},
       cutHistory: Array.isArray(parsed.cutHistory) ? parsed.cutHistory : [],
+      closingHistory: Array.isArray(parsed.closingHistory) ? parsed.closingHistory : [],
     };
   } catch {
     return null;
@@ -205,6 +212,7 @@ function WarehouseApp() {
   const [fiscalItems, setFiscalItems] = useState<FiscalItem[]>([]);
   const [countsMap, setCountsMap] = useState<Record<string, PhysicalCount>>({});
   const [cutHistory, setCutHistory] = useState<CutHistoryEntry[]>([]);
+  const [closingHistory, setClosingHistory] = useState<DailyClosingRecord[]>([]);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('disponibilidade');
   const [selectedCodigo, setSelectedCodigo] = useState<string | null>(null);
@@ -260,6 +268,7 @@ function WarehouseApp() {
       fiscalItems,
       countsMap,
       cutHistory,
+      closingHistory,
     });
   }, [
     user,
@@ -272,6 +281,7 @@ function WarehouseApp() {
     fiscalItems,
     countsMap,
     cutHistory,
+    closingHistory,
   ]);
 
   // Real-time multi-device Firestore subscriptions + one-time legacy migration/seeding
@@ -293,13 +303,16 @@ function WarehouseApp() {
           localMirror &&
           (localMirror.stockItems.length > 0 ||
             localMirror.catalogItems.length > 0 ||
-            localMirror.fiscalItems.length > 0)
+            localMirror.fiscalItems.length > 0 ||
+            localMirror.cutHistory.length > 0 ||
+            (localMirror.closingHistory?.length ?? 0) > 0)
         ) {
           setCatalogItems(localMirror.catalogItems);
           setStockItems(localMirror.stockItems);
           setFiscalItems(localMirror.fiscalItems);
           setCountsMap(localMirror.countsMap);
           setCutHistory(localMirror.cutHistory);
+          setClosingHistory(localMirror.closingHistory || []);
         }
 
         const presentSnapshots = await checkOrMigrateSnapshots(
@@ -445,6 +458,14 @@ function WarehouseApp() {
             setCutHistory(entries);
           })
         );
+
+        // 7. Live Daily Closings & Grade Accuracy History
+        unsubs.push(
+          subscribeClosingHistory(whMeta.id, currentUser.uid, (records) => {
+            if (!active) return;
+            setClosingHistory(records);
+          })
+        );
       } finally {
         if (active) setLoadingData(false);
       }
@@ -467,7 +488,8 @@ function WarehouseApp() {
           mirror.catalogItems.length > 0 ||
           mirror.fiscalItems.length > 0 ||
           Object.keys(mirror.countsMap).length > 0 ||
-          mirror.cutHistory.length > 0)
+          mirror.cutHistory.length > 0 ||
+          (mirror.closingHistory?.length ?? 0) > 0)
       ) {
         setMeta(mirror.meta);
         setBranding(mirror.branding);
@@ -477,6 +499,7 @@ function WarehouseApp() {
         setFiscalItems(mirror.fiscalItems);
         setCountsMap(mirror.countsMap);
         setCutHistory(mirror.cutHistory);
+        setClosingHistory(mirror.closingHistory || []);
       } else {
         const sample = await loadBundledSampleData();
         const nowIso = new Date().toISOString();
@@ -508,9 +531,15 @@ function WarehouseApp() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Não foi possível concluir o login com Google.'
-      );
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'este domínio';
+        setAuthError(
+          `Domínio "${host}" ainda não autorizado no Firebase Authentication. Adicione "${host}" em Domínios Autorizados no console do Firebase ou acesse pelo Modo Local.`
+        );
+      } else {
+        setAuthError(msg || 'Não foi possível concluir o login com Google.');
+      }
     }
   }
 
@@ -522,6 +551,7 @@ function WarehouseApp() {
     setFiscalItems([]);
     setCountsMap({});
     setCutHistory([]);
+    setClosingHistory([]);
     setDemoMode(false);
     setMeta(DEFAULT_META);
   }
@@ -574,13 +604,61 @@ function WarehouseApp() {
     [countsList]
   );
 
-  const pendingCheckCount = useMemo(
+  const liveGradeSummary = useMemo(() => {
+    const itensLancados = stockItems.filter((s) => s.saida > 0).length;
+    if (itensLancados === 0) return null;
+
+    const latestCountIso = countsList.find((c) => c.updatedAtIso)?.updatedAtIso;
+    const todayKey = getLocalDateKey();
+    const dateKey = latestCountIso
+      ? getLocalDateKey(latestCountIso)
+      : cutHistory.some((e) => e.dateKey === todayKey) &&
+          !closingHistory.some((r) => r.dateKey === todayKey)
+        ? todayKey
+        : getLocalDateKey(meta.stockUpdatedAt || undefined);
+
+    const closedCortadosOnDate = closingHistory
+      .filter((r) => r.dateKey === dateKey)
+      .reduce((acc, r) => acc + r.itensCortados, 0);
+    const closedSkusOnDate = closingHistory
+      .filter((r) => r.dateKey === dateKey)
+      .reduce((acc, r) => acc + r.skusCortados, 0);
+    const historyEntriesOnDate = cutHistory.filter((e) => e.dateKey === dateKey);
+    const historySkusOnDate = historyEntriesOnDate.reduce((acc, e) => acc + e.qtdCortar, 0);
+
+    const countsCortados = countsList.filter((c) => c.qtdCortar > 0).length;
+    const countsSkusCortados = countsList.reduce((acc, c) => acc + c.qtdCortar, 0);
+
+    const itensCortados = Math.max(
+      countsCortados,
+      Math.max(0, historyEntriesOnDate.length - closedCortadosOnDate)
+    );
+    const skusCortados = Math.max(
+      countsSkusCortados,
+      Math.max(0, historySkusOnDate - closedSkusOnDate)
+    );
+
+    return {
+      dateKey,
+      itensLancados,
+      itensConferidos: countsList.length,
+      itensCortados,
+      skusCortados,
+      stockFileName: meta.stockFileName || '',
+    };
+  }, [stockItems, countsList, cutHistory, closingHistory, meta.stockUpdatedAt, meta.stockFileName]);
+
+  const pendingCriticalRows = useMemo(
     () =>
-      enrichedRows.filter(
-        (r) => r.saida > 0 && r.saldoDisponivel <= meta.maxSkuThreshold && !r.physicalCount
-      ).length,
+      enrichedRows
+        .filter(
+          (r) => r.saida > 0 && r.saldoDisponivel <= meta.maxSkuThreshold && !r.physicalCount
+        )
+        .sort((a, b) => a.saldoDisponivel - b.saldoDisponivel),
     [enrichedRows, meta.maxSkuThreshold]
   );
+
+  const pendingCheckCount = pendingCriticalRows.length;
 
   async function handleUploadCatalog(items: CatalogItem[], fileName: string) {
     setIsSaving(true);
@@ -696,11 +774,7 @@ function WarehouseApp() {
     }
   }
 
-  async function handleSaveCount(count: PhysicalCount) {
-    const isExistingCount = Boolean(countsMap[count.codigo]);
-    setCountsMap((prev) => ({ ...prev, [count.codigo]: count }));
-
-    const recordedAtIso = count.updatedAtIso || new Date().toISOString();
+  async function syncCutHistoryForCount(count: PhysicalCount, recordedAtIso: string) {
     const dateKey = getLocalDateKey(recordedAtIso);
     const historyId = `${dateKey}_${count.codigo}`;
     const existingHistory = cutHistory.some((h) => h.id === historyId);
@@ -711,13 +785,14 @@ function WarehouseApp() {
       historyEntry = {
         id: historyId,
         codigo: count.codigo,
-        descricao: count.descricao,
-        saidaExigida: count.saldoSistema,
-        totalSkusFisico: count.totalSkusFisico,
-        qtdCortar: count.qtdCortar,
+        descricao: (count.descricao || '').trim() || count.codigo,
+        saidaExigida: Math.max(0, count.saldoSistema),
+        totalSkusFisico: Math.max(0, count.totalSkusFisico),
+        qtdCortar: Math.max(0, count.qtdCortar),
         fiscalSkuFechado: fiscalMatch ? fiscalMatch.fiscalSkuFechado : -1,
-        motivo: count.motivo,
-        conferenteNome: count.conferenteNome,
+        motivo: count.motivo || '',
+        conferenteNome: (count.conferenteNome || '').trim() || 'Conferente',
+        cortadorNome: count.cortadorNome?.trim() || undefined,
         dateKey,
         recordedAtIso,
       };
@@ -730,7 +805,6 @@ function WarehouseApp() {
     }
 
     if (user) {
-      await upsertPhysicalCount(meta.id, user.uid, count, isExistingCount);
       if (historyEntry) {
         await upsertCutHistoryEntry(meta.id, user.uid, historyEntry, existingHistory);
       } else if (existingHistory) {
@@ -739,13 +813,188 @@ function WarehouseApp() {
     }
   }
 
-  async function handleUpdateCountStatus(count: PhysicalCount, nextStatus: CountStatus) {
-    const updated: PhysicalCount = { ...count, status: nextStatus };
+  async function handleSaveCount(count: PhysicalCount) {
+    const isExistingCount = Boolean(countsMap[count.codigo]);
+    setCountsMap((prev) => ({ ...prev, [count.codigo]: count }));
+
+    const recordedAtIso = count.updatedAtIso || new Date().toISOString();
+    if (user) {
+      await upsertPhysicalCount(meta.id, user.uid, count, isExistingCount);
+    }
+    await syncCutHistoryForCount(count, recordedAtIso);
+  }
+
+  async function handleUpdateCountStatus(
+    count: PhysicalCount,
+    nextStatus: CountStatus,
+    cortadorNome?: string
+  ) {
+    const nowIso = new Date().toISOString();
+    const resolvedCortador =
+      nextStatus === 'fechado'
+        ? (cortadorNome || user?.displayName || teamMembers[0]?.nome || 'Operador').trim()
+        : count.cortadorNome;
+    const updated: PhysicalCount = {
+      ...count,
+      status: nextStatus,
+      cortadorNome: resolvedCortador,
+      fechadoAtIso: nextStatus === 'fechado' ? nowIso : count.fechadoAtIso,
+      updatedAtIso: nowIso,
+    };
     const isExistingCount = Boolean(countsMap[count.codigo]);
     setCountsMap((prev) => ({ ...prev, [count.codigo]: updated }));
+
     if (user) {
       await upsertPhysicalCount(meta.id, user.uid, updated, isExistingCount);
     }
+    if (nextStatus === 'fechado') {
+      await syncCutHistoryForCount(updated, nowIso);
+    }
+  }
+
+  async function handleCloseDayAndReset({
+    cortadorNome,
+    finalizePendingCuts,
+    exportPdf,
+  }: {
+    cortadorNome: string;
+    finalizePendingCuts: boolean;
+    exportPdf: boolean;
+  }): Promise<string> {
+    const nowIso = new Date().toISOString();
+    const dateKey = getLocalDateKey(nowIso);
+    const resolvedCortador =
+      cortadorNome.trim() || user?.displayName || teamMembers[0]?.nome || 'Operador';
+
+    const finalizedCounts: PhysicalCount[] = countsList.map((c) => {
+      if (finalizePendingCuts && c.status !== 'fechado') {
+        return {
+          ...c,
+          status: 'fechado',
+          cortadorNome: c.cortadorNome || resolvedCortador,
+          fechadoAtIso: c.fechadoAtIso || nowIso,
+          updatedAtIso: nowIso,
+        };
+      }
+      return c;
+    });
+
+    // Ensure every cut item is preserved in CutHistory (and mark cortadorNome if finalized)
+    const existingHistoryIds = new Set(cutHistory.map((h) => h.id));
+    const fiscalMap = new Map<string, FiscalItem>();
+    fiscalItems.forEach((f) => fiscalMap.set(f.codigo, f));
+
+    const cutEntriesToSave: Array<{ entry: CutHistoryEntry; isExisting: boolean }> = [];
+    finalizedCounts.forEach((c) => {
+      if (c.qtdCortar <= 0) return;
+      const historyId = `${dateKey}_${c.codigo}`;
+      const fiscalMatch = fiscalMap.get(c.codigo);
+      const entry: CutHistoryEntry = {
+        id: historyId,
+        codigo: c.codigo,
+        descricao: (c.descricao || '').trim() || c.codigo,
+        saidaExigida: Math.max(0, c.saldoSistema),
+        totalSkusFisico: Math.max(0, c.totalSkusFisico),
+        qtdCortar: Math.max(0, c.qtdCortar),
+        fiscalSkuFechado: fiscalMatch ? fiscalMatch.fiscalSkuFechado : -1,
+        motivo: c.motivo || '',
+        conferenteNome: (c.conferenteNome || '').trim() || 'Conferente',
+        cortadorNome: c.cortadorNome || (c.status === 'fechado' ? resolvedCortador : undefined),
+        dateKey,
+        recordedAtIso: c.fechadoAtIso || c.updatedAtIso || nowIso,
+      };
+      cutEntriesToSave.push({ entry, isExisting: existingHistoryIds.has(historyId) });
+    });
+
+    if (cutEntriesToSave.length > 0) {
+      setCutHistory((prev) => {
+        const updatedMap = new Map(prev.map((h) => [h.id, h]));
+        cutEntriesToSave.forEach(({ entry }) => updatedMap.set(entry.id, entry));
+        return Array.from(updatedMap.values()).sort(
+          (a, b) => new Date(b.recordedAtIso).getTime() - new Date(a.recordedAtIso).getTime()
+        );
+      });
+    }
+
+    // Compute accuracy & closing summary before resetting conference/grade state
+    const itensLancados = stockItems.filter((s) => s.saida > 0).length || finalizedCounts.length;
+    const itensConferidos = finalizedCounts.length;
+    const closedCortadosToday = closingHistory
+      .filter((r) => r.dateKey === dateKey)
+      .reduce((acc, r) => acc + r.itensCortados, 0);
+    const closedSkusToday = closingHistory
+      .filter((r) => r.dateKey === dateKey)
+      .reduce((acc, r) => acc + r.skusCortados, 0);
+    const historyToday = cutHistory.filter((e) => e.dateKey === dateKey);
+    const historySkusToday = historyToday.reduce((acc, e) => acc + e.qtdCortar, 0);
+    const countsCortados = finalizedCounts.filter((c) => c.qtdCortar > 0).length;
+    const countsSkus = finalizedCounts.reduce((acc, c) => acc + c.qtdCortar, 0);
+
+    const itensCortados =
+      countsCortados > 0
+        ? countsCortados
+        : Math.max(0, historyToday.length - closedCortadosToday);
+    const skusCortados =
+      countsSkus > 0 ? countsSkus : Math.max(0, historySkusToday - closedSkusToday);
+
+    const closingRecord: DailyClosingRecord = {
+      id: `close_${Date.now()}`,
+      dateKey,
+      closedAtIso: nowIso,
+      responsavelNome: resolvedCortador,
+      itensLancados,
+      itensConferidos,
+      itensCortados,
+      skusCortados,
+      stockFileName: meta.stockFileName || '',
+    };
+
+    setClosingHistory((prev) => [closingRecord, ...prev]);
+
+    let exportedFileName = '';
+    if (exportPdf) {
+      exportedFileName = exportDailyCheckPdf({
+        branding,
+        meta,
+        counts: finalizedCounts,
+        stockItems,
+        pendingCriticalRows,
+        cortadorNome: resolvedCortador,
+        exportedAtIso: nowIso,
+      });
+    }
+
+    // Zero Conferência Física, Divergências, Disponibilidade and 02.05.02 while preserving CutHistory, ClosingHistory & Catalog
+    const codigosToClear = Object.keys(countsMap);
+    setCountsMap({});
+    setStockItems([]);
+    setFiscalItems([]);
+    setSelectedCodigo(null);
+    setMeta((prev) => ({
+      ...prev,
+      stockFileName: '',
+      stockUpdatedAt: '',
+      stockCount: 0,
+      fiscalFileName: '',
+      fiscalUpdatedAt: '',
+      fiscalCount: 0,
+    }));
+
+    if (user) {
+      await Promise.all([
+        ...cutEntriesToSave.map(({ entry, isExisting }) =>
+          upsertCutHistoryEntry(meta.id, user.uid, entry, isExisting)
+        ),
+        createDailyClosingRecord(meta.id, user.uid, closingRecord),
+        codigosToClear.length > 0
+          ? clearAllPhysicalCounts(meta.id, codigosToClear)
+          : Promise.resolve(),
+        saveStockDataset(meta.id, user.uid, [], '', ''),
+        saveFiscalDataset(meta.id, user.uid, [], '', ''),
+      ]);
+    }
+
+    return exportedFileName;
   }
 
   async function handleDeleteCount(codigo: string) {
@@ -763,6 +1012,13 @@ function WarehouseApp() {
     setCutHistory((prev) => prev.filter((h) => h.id !== id));
     if (user) {
       await deleteCutHistoryEntry(meta.id, id);
+    }
+  }
+
+  async function handleDeleteClosingRecord(id: string) {
+    setClosingHistory((prev) => prev.filter((r) => r.id !== id));
+    if (user) {
+      await deleteDailyClosingRecord(meta.id, id);
     }
   }
 
@@ -890,6 +1146,7 @@ function WarehouseApp() {
       fiscalItems,
       countsMap,
       cutHistory,
+      closingHistory,
     };
     const blob = new Blob([JSON.stringify(bundle, null, 2)], {
       type: 'application/json;charset=utf-8;',
@@ -911,6 +1168,7 @@ function WarehouseApp() {
       setFiscalItems(bundle.fiscalItems);
       setCountsMap(bundle.countsMap || {});
       setCutHistory(bundle.cutHistory || []);
+      setClosingHistory(bundle.closingHistory || []);
       if (bundle.branding) setBranding(bundle.branding);
       if (Array.isArray(bundle.teamMembers)) setTeamMembers(bundle.teamMembers);
       setMeta((prev) => ({
@@ -972,6 +1230,9 @@ function WarehouseApp() {
               cutHistory.some((h) => h.id === entry.id)
             )
           ),
+          ...(bundle.closingHistory || []).map((record) =>
+            createDailyClosingRecord(meta.id, user.uid, record)
+          ),
         ]);
       }
     } finally {
@@ -1025,7 +1286,7 @@ function WarehouseApp() {
           <div className="space-y-2 text-sm text-slate-700 dark:text-slate-300 border-t border-b border-slate-100 dark:border-slate-800 py-4">
             <div>• Sincronização em tempo real entre computador e celular</div>
             <div>• Cache offline e cópia local para zero perda de dados</div>
-            <div>• Contagem Pallet + Lastro + Caixa comparada à Saída (Coluna G)</div>
+            <div>• Contagem Pallet + Lastro + Caixa comparada à Saída da grade</div>
             <div>• Relatório de histórico de cortes e oportunidades de melhoria</div>
           </div>
 
@@ -1126,7 +1387,17 @@ function WarehouseApp() {
     item.label.toLowerCase().includes(sidebarSearch.trim().toLowerCase())
   );
 
-  const operatorName = user?.displayName || teamMembers[0]?.nome || 'Operador Armazém';
+  const matchedLoggedMember = user?.email
+    ? teamMembers.find(
+        (m) => m.email && m.email.toLowerCase() === user.email!.toLowerCase()
+      )
+    : undefined;
+  const operatorName =
+    matchedLoggedMember?.nome ||
+    user?.displayName ||
+    user?.email ||
+    teamMembers[0]?.nome ||
+    'Operador Armazém';
   const operatorInitials = operatorName
     .split(/\s+/)
     .filter(Boolean)
@@ -1492,6 +1763,7 @@ function WarehouseApp() {
                   teamMembers={teamMembers}
                   defaultConferenteName={user?.displayName || 'Conferente'}
                   onGoToAvailability={() => setActiveTab('disponibilidade')}
+                  onGoToDivergences={() => setActiveTab('divergencias')}
                   onSelectCodigo={(codigo) => setSelectedCodigo(codigo)}
                   onSaveCount={handleSaveCount}
                 />
@@ -1500,19 +1772,29 @@ function WarehouseApp() {
               {activeTab === 'divergencias' && (
                 <DivergencesView
                   counts={countsList}
+                  stockItems={stockItems}
+                  pendingCriticalRows={pendingCriticalRows}
+                  branding={branding}
+                  meta={meta}
+                  loggedUserName={operatorName}
                   onEditCount={(codigo) => {
                     setSelectedCodigo(codigo);
                     setActiveTab('conferente');
                   }}
                   onUpdateStatus={handleUpdateCountStatus}
                   onDeleteCount={handleDeleteCount}
+                  onCloseDayAndReset={handleCloseDayAndReset}
+                  onGoToHistory={() => setActiveTab('historico')}
                 />
               )}
 
               {activeTab === 'historico' && (
                 <CutHistoryView
                   entries={cutHistory}
+                  closingHistory={closingHistory}
+                  liveGradeSummary={liveGradeSummary}
                   onDeleteEntry={handleDeleteCutHistoryEntry}
+                  onDeleteClosingRecord={handleDeleteClosingRecord}
                   onGoToConferente={() => setActiveTab('conferente')}
                 />
               )}

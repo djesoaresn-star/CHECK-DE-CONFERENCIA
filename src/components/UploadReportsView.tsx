@@ -330,8 +330,8 @@ export function UploadReportsView({
               STOCK_PRODUCT
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-              Analisa a Coluna H (Saldo Disponível) e Coluna G (Saídas) para evitar faturamento sem
-              estoque físico.
+              Analisa o Saldo Disponível e as Saídas da grade para evitar faturamento sem estoque
+              físico.
             </p>
             <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5 text-xs">
               <div className="flex justify-between">
@@ -450,8 +450,8 @@ export function UploadReportsView({
               Posição Fiscal 02.05.02
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-              Extrai o SKU fechado da Coluna L (ex.: 02/01 → 2) para conciliar o saldo fiscal contra
-              a grade lançada.
+              Extrai o SKU fechado (ex.: 02/01 → 2) para conciliar o saldo fiscal contra a grade
+              lançada.
             </p>
             <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5 text-xs">
               <div className="flex justify-between">

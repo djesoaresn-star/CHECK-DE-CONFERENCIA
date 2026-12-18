@@ -82,6 +82,8 @@ export interface PhysicalCount {
   status: CountStatus;
   motivo: string;
   conferenteNome: string;
+  cortadorNome?: string;
+  fechadoAtIso?: string;
   updatedAtIso?: string;
 }
 
@@ -95,8 +97,21 @@ export interface CutHistoryEntry {
   fiscalSkuFechado: number;
   motivo: string;
   conferenteNome: string;
+  cortadorNome?: string;
   dateKey: string;
   recordedAtIso: string;
+}
+
+export interface DailyClosingRecord {
+  id: string;
+  dateKey: string;
+  closedAtIso: string;
+  responsavelNome: string;
+  itensLancados: number;
+  itensConferidos: number;
+  itensCortados: number;
+  skusCortados: number;
+  stockFileName?: string;
 }
 
 export interface LocalBackupBundle {
@@ -110,6 +125,7 @@ export interface LocalBackupBundle {
   fiscalItems: FiscalItem[];
   countsMap: Record<string, PhysicalCount>;
   cutHistory: CutHistoryEntry[];
+  closingHistory?: DailyClosingRecord[];
 }
 
 export interface EnrichedStockRow extends StockItem {

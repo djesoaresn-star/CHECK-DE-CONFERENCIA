@@ -145,7 +145,7 @@ export function AvailabilityCheckView({
             Checagem de Disponibilidade
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-            Confronto de Entrada, Saída (Col. G &gt; 0), Disponível (Col. H) e Fiscal 02.05.02.
+            Confronto de Entrada, Saída, Saldo Disponível e Fiscal 02.05.02.
           </p>
         </div>
 
@@ -266,10 +266,10 @@ export function AvailabilityCheckView({
               Nenhum item com saída pendente até {maxSkuThreshold} SKUs
             </h3>
             <p className="text-sm text-slate-600 dark:text-slate-400 max-w-lg mx-auto">
-              Produtos com Saída = 0 na Coluna G foram ocultados automaticamente.{' '}
+              Produtos com Saída = 0 foram ocultados automaticamente.{' '}
               {stats.withSaidaTotal > 0
                 ? `Existem ${stats.withSaidaTotal} produto(s) com saída acima de ${maxSkuThreshold} SKUs.`
-                : 'Nenhum produto possui saída registrada na Coluna G deste relatório.'}
+                : 'Nenhum produto possui saída registrada neste relatório.'}
             </p>
           </div>
           {!includeAboveLimit && stats.withSaidaTotal > 0 && (
@@ -293,10 +293,10 @@ export function AvailabilityCheckView({
                     <th className="py-3 px-4">Código</th>
                     <th className="py-3 px-4">Produto</th>
                     <th className="py-3 px-4 text-right">Entrada</th>
-                    <th className="py-3 px-4 text-right">Saída (Col. G)</th>
+                    <th className="py-3 px-4 text-right">Saída</th>
                     <th className="py-3 px-4 text-right">
                       <span className="inline-flex items-center gap-1 text-slate-900 dark:text-white">
-                        Disponível (Col. H)
+                        Disponível
                         <ArrowUpDown className="w-3.5 h-3.5" />
                       </span>
                     </th>
@@ -430,7 +430,7 @@ export function AvailabilityCheckView({
                       </div>
                       <div>
                         <span className="text-slate-500 dark:text-slate-400 block text-[11px]">
-                          Saída (G)
+                          Saída
                         </span>
                         <span className="font-mono-num font-bold text-slate-900 dark:text-white">
                           {row.saida}
@@ -438,7 +438,7 @@ export function AvailabilityCheckView({
                       </div>
                       <div>
                         <span className="text-slate-500 dark:text-slate-400 block text-[11px]">
-                          Disp. (H)
+                          Disponível
                         </span>
                         <span
                           className={`font-mono-num font-bold ${

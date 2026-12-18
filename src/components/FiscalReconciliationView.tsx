@@ -115,7 +115,7 @@ export function FiscalReconciliationView({
 
   function exportFiscalCsv() {
     const header =
-      'Codigo;Descricao;Unidade;Grade_Lancada;Reserva;Saida;Disp_Grade;ColunaL_Bruto;Fiscal_SKU_Fechado;Transito;Diferenca_vs_Alvo;Status_Fiscal\n';
+      'Codigo;Descricao;Unidade;Grade_Lancada;Reserva;Saida;Disp_Grade;Fiscal_Bruto;Fiscal_SKU_Fechado;Transito;Diferenca_vs_Alvo;Status_Fiscal\n';
     const lines = filtered
       .map((r) => {
         const diff = compareTarget === 'grade' ? r.diferencaVsGrade : r.diferencaVsDisponivel;
@@ -154,7 +154,7 @@ export function FiscalReconciliationView({
         </h2>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-md mx-auto">
           Envie o arquivo 02.05.02 na guia Atualizar Relatórios para validar se a quantidade lançada
-          na grade possui lastro na Coluna L (SKU fechado).
+          na grade possui lastro no saldo fiscal (SKU fechado).
         </p>
         <button
           type="button"
@@ -173,10 +173,10 @@ export function FiscalReconciliationView({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Conciliação Fiscal 02.05.02 (Coluna L)
+            Conciliação Fiscal 02.05.02
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Extração exclusiva do SKU fechado da Coluna L (ex.:{' '}
+            Extração exclusiva do SKU fechado (ex.:{' '}
             <span className="font-mono-num">02/01 → 2</span>) para garantir que a grade lançada
             tenha cobertura fiscal no fechamento.
           </p>
@@ -205,7 +205,7 @@ export function FiscalReconciliationView({
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 sm:p-4">
           <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">
-            Negativos Col. L
+            Saldos Negativos
           </div>
           <div className="text-xl sm:text-2xl font-bold font-mono-num text-red-700 dark:text-red-400 mt-0.5">
             {stats.negativos}
@@ -305,7 +305,7 @@ export function FiscalReconciliationView({
                 <th className="py-3 px-4">Produto</th>
                 <th className="py-3 px-4 text-right">Grade Lançada</th>
                 <th className="py-3 px-4 text-right">Disp. Grade</th>
-                <th className="py-3 px-4 text-right">Col. L Bruto</th>
+                <th className="py-3 px-4 text-right">Saldo Bruto</th>
                 <th className="py-3 px-4 text-right">Fiscal SKU Fechado</th>
                 <th className="py-3 px-4 text-right">Trânsito</th>
                 <th className="py-3 px-4 text-right">Diferença</th>
@@ -401,7 +401,7 @@ export function FiscalReconciliationView({
                   </div>
                 </div>
                 <div>
-                  <div className="text-slate-500 dark:text-slate-400">Fiscal Col. L</div>
+                  <div className="text-slate-500 dark:text-slate-400">Saldo Fiscal</div>
                   <div className="font-mono-num font-semibold text-slate-900 dark:text-white">
                     {row.fiscalSkuFechado}{' '}
                     <span className="text-slate-400 font-normal">({row.rawFiscalDisponivel})</span>

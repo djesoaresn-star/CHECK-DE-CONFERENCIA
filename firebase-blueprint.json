@@ -418,6 +418,14 @@
           "minLength": 1,
           "maxLength": 120
         },
+        "cortadorNome": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "fechadoAtIso": {
+          "type": "string",
+          "maxLength": 64
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -555,6 +563,10 @@
           "minLength": 1,
           "maxLength": 120
         },
+        "cortadorNome": {
+          "type": "string",
+          "maxLength": 120
+        },
         "dateKey": {
           "type": "string",
           "maxLength": 16
@@ -589,6 +601,79 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DailyClosingRecord": {
+      "title": "DailyClosingRecord",
+      "description": "Immutable daily closing snapshot storing launched items, cut items, and accuracy metrics",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "warehouseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 16
+        },
+        "closedAtIso": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "responsavelNome": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "itensLancados": {
+          "type": "number"
+        },
+        "itensConferidos": {
+          "type": "number"
+        },
+        "itensCortados": {
+          "type": "number"
+        },
+        "skusCortados": {
+          "type": "number"
+        },
+        "stockFileName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "warehouseId",
+        "id",
+        "dateKey",
+        "closedAtIso",
+        "responsavelNome",
+        "itensLancados",
+        "itensConferidos",
+        "itensCortados",
+        "skusCortados",
+        "stockFileName",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -615,6 +700,10 @@
     "/warehouses/{warehouseId}/cutHistory/{entryId}": {
       "schema": { "$ref": "#/entities/CutHistoryEntry" },
       "description": "Historical cut log entries for recurring shortage and improvement analysis"
+    },
+    "/warehouses/{warehouseId}/closingHistory/{closingId}": {
+      "schema": { "$ref": "#/entities/DailyClosingRecord" },
+      "description": "Daily closing records for accumulated and calendarized grade accuracy tracking"
     },
     "/warehouses/{warehouseId}/catalogItems/{codigo}": {
       "schema": { "$ref": "#/entities/CatalogItem" },

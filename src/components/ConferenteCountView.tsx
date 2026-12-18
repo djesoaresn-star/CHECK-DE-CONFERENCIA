@@ -25,6 +25,7 @@ interface ConferenteCountViewProps {
   teamMembers: TeamMember[];
   defaultConferenteName: string;
   onGoToAvailability: () => void;
+  onGoToDivergences?: () => void;
   onSelectCodigo: (codigo: string) => void;
   onSaveCount: (count: PhysicalCount) => Promise<void>;
 }
@@ -46,6 +47,7 @@ export function ConferenteCountView({
   teamMembers,
   defaultConferenteName,
   onGoToAvailability,
+  onGoToDivergences,
   onSelectCodigo,
   onSaveCount,
 }: ConferenteCountViewProps) {
@@ -145,7 +147,7 @@ export function ConferenteCountView({
             Nenhum item com saída para conferir até {maxSkuThreshold} SKUs
           </h2>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Itens com Saída = 0 na Coluna G são ignorados automaticamente.{' '}
+            Itens com Saída = 0 são ignorados automaticamente.{' '}
             {withSaidaAbove > 0
               ? `Há ${withSaidaAbove} item(ns) com saída acima de ${maxSkuThreshold} SKUs na guia Disponibilidade.`
               : 'Importe o relatório STOCK_PRODUCT atualizado para iniciar a conferência.'}
@@ -256,29 +258,40 @@ export function ConferenteCountView({
             </div>
           </div>
 
-          <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-950 rounded-lg shrink-0">
-            <button
-              type="button"
-              onClick={() => setQueueFilter('pendentes')}
-              className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
-                queueFilter === 'pendentes'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              Pendentes ({checkItems.length - doneCount})
-            </button>
-            <button
-              type="button"
-              onClick={() => setQueueFilter('todos')}
-              className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
-                queueFilter === 'todos'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              Todos ({checkItems.length})
-            </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {doneCount > 0 && onGoToDivergences && (
+              <button
+                type="button"
+                onClick={onGoToDivergences}
+                className="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-amber-400 transition-colors whitespace-nowrap"
+              >
+                Fechar / PDF
+              </button>
+            )}
+            <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-950 rounded-lg shrink-0">
+              <button
+                type="button"
+                onClick={() => setQueueFilter('pendentes')}
+                className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                  queueFilter === 'pendentes'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Pendentes ({checkItems.length - doneCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setQueueFilter('todos')}
+                className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                  queueFilter === 'todos'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Todos ({checkItems.length})
+              </button>
+            </div>
           </div>
         </div>
 
@@ -371,14 +384,14 @@ export function ConferenteCountView({
           </div>
           <div className="bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-xl p-2.5 sm:p-3">
             <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-              Saída (Col. G)
+              Saída
             </div>
             <div className="text-base sm:text-lg font-bold font-mono-num text-amber-900 dark:text-amber-400">
               {saidaAlvo}
             </div>
           </div>
           <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 sm:p-3">
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">Disponível (H)</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">Disponível</div>
             <div className="text-base sm:text-lg font-bold font-mono-num text-slate-900 dark:text-white">
               {activeRow.saldoDisponivel}
             </div>

@@ -12,6 +12,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -20,6 +21,7 @@ import type {
   CatalogItem,
   CountStatus,
   CutHistoryEntry,
+  DailyClosingRecord,
   FiscalItem,
   PhysicalCount,
   StockItem,
@@ -566,6 +568,8 @@ export function subscribePhysicalCounts(
           status: d.status as CountStatus,
           motivo: d.motivo,
           conferenteNome: d.conferenteNome,
+          cortadorNome: typeof d.cortadorNome === 'string' ? d.cortadorNome : undefined,
+          fechadoAtIso: typeof d.fechadoAtIso === 'string' ? d.fechadoAtIso : undefined,
           updatedAtIso: d.updatedAt?.toDate ? d.updatedAt.toDate().toISOString() : undefined,
         };
       });
@@ -600,12 +604,49 @@ export function subscribeCutHistory(
           fiscalSkuFechado: d.fiscalSkuFechado ?? -1,
           motivo: d.motivo || '',
           conferenteNome: d.conferenteNome || 'Conferente',
+          cortadorNome: typeof d.cortadorNome === 'string' ? d.cortadorNome : undefined,
           dateKey: d.dateKey || '',
           recordedAtIso: d.recordedAtIso || '',
         };
       });
       list.sort(
         (a, b) => new Date(b.recordedAtIso).getTime() - new Date(a.recordedAtIso).getTime()
+      );
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeClosingHistory(
+  warehouseId: string,
+  uid: string,
+  onData: (records: DailyClosingRecord[]) => void
+): Unsubscribe {
+  const path = `warehouses/${warehouseId}/closingHistory`;
+  const q = query(collection(db, path), where('ownerId', '==', uid), limit(400));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: DailyClosingRecord[] = snapshot.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          id: d.id,
+          dateKey: d.dateKey || '',
+          closedAtIso: d.closedAtIso || '',
+          responsavelNome: d.responsavelNome || 'Operador',
+          itensLancados: Number(d.itensLancados) || 0,
+          itensConferidos: Number(d.itensConferidos) || 0,
+          itensCortados: Number(d.itensCortados) || 0,
+          skusCortados: Number(d.skusCortados) || 0,
+          stockFileName: d.stockFileName || '',
+        };
+      });
+      list.sort(
+        (a, b) => new Date(b.closedAtIso).getTime() - new Date(a.closedAtIso).getTime()
       );
       onData(list);
     },
@@ -704,7 +745,7 @@ export async function upsertPhysicalCount(
 ): Promise<void> {
   const path = `warehouses/${warehouseId}/counts/${count.codigo}`;
   const ref = doc(db, `warehouses/${warehouseId}/counts`, count.codigo);
-  const updatePayload = {
+  const updatePayload: Record<string, unknown> = {
     descricao: count.descricao.slice(0, 200),
     pallets: count.pallets,
     lastros: count.lastros,
@@ -718,6 +759,12 @@ export async function upsertPhysicalCount(
     conferenteNome: count.conferenteNome.slice(0, 120),
     updatedAt: serverTimestamp(),
   };
+  if (count.cortadorNome) {
+    updatePayload.cortadorNome = count.cortadorNome.slice(0, 120);
+  }
+  if (count.fechadoAtIso) {
+    updatePayload.fechadoAtIso = count.fechadoAtIso.slice(0, 64);
+  }
 
   try {
     if (isExisting) {
@@ -752,6 +799,26 @@ export async function deletePhysicalCount(
   }
 }
 
+export async function clearAllPhysicalCounts(
+  warehouseId: string,
+  codigos: string[]
+): Promise<void> {
+  if (codigos.length === 0) return;
+  const path = `warehouses/${warehouseId}/counts`;
+  try {
+    for (let i = 0; i < codigos.length; i += 400) {
+      const chunk = codigos.slice(i, i + 400);
+      const batch = writeBatch(db);
+      chunk.forEach((codigo) => {
+        batch.delete(doc(db, path, codigo));
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function upsertCutHistoryEntry(
   warehouseId: string,
   uid: string,
@@ -760,7 +827,7 @@ export async function upsertCutHistoryEntry(
 ): Promise<void> {
   const path = `warehouses/${warehouseId}/cutHistory/${entry.id}`;
   const ref = doc(db, `warehouses/${warehouseId}/cutHistory`, entry.id);
-  const updatePayload = {
+  const updatePayload: Record<string, unknown> = {
     descricao: entry.descricao.slice(0, 200),
     saidaExigida: entry.saidaExigida,
     totalSkusFisico: entry.totalSkusFisico,
@@ -772,6 +839,9 @@ export async function upsertCutHistoryEntry(
     recordedAtIso: entry.recordedAtIso.slice(0, 64),
     updatedAt: serverTimestamp(),
   };
+  if (entry.cortadorNome) {
+    updatePayload.cortadorNome = entry.cortadorNome.slice(0, 120);
+  }
 
   try {
     if (isExisting) {
@@ -802,6 +872,45 @@ export async function deleteCutHistoryEntry(
   const path = `warehouses/${warehouseId}/cutHistory/${entryId}`;
   try {
     await deleteDoc(doc(db, `warehouses/${warehouseId}/cutHistory`, entryId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function createDailyClosingRecord(
+  warehouseId: string,
+  uid: string,
+  record: DailyClosingRecord
+): Promise<void> {
+  const path = `warehouses/${warehouseId}/closingHistory/${record.id}`;
+  const ref = doc(db, `warehouses/${warehouseId}/closingHistory`, record.id);
+  try {
+    await setDoc(ref, {
+      ownerId: uid,
+      warehouseId,
+      id: record.id.slice(0, 128),
+      dateKey: record.dateKey.slice(0, 16),
+      closedAtIso: record.closedAtIso.slice(0, 64),
+      responsavelNome: (record.responsavelNome || 'Operador').slice(0, 120),
+      itensLancados: Math.max(0, Number(record.itensLancados) || 0),
+      itensConferidos: Math.max(0, Number(record.itensConferidos) || 0),
+      itensCortados: Math.max(0, Number(record.itensCortados) || 0),
+      skusCortados: Math.max(0, Number(record.skusCortados) || 0),
+      stockFileName: (record.stockFileName || '').slice(0, 200),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteDailyClosingRecord(
+  warehouseId: string,
+  closingId: string
+): Promise<void> {
+  const path = `warehouses/${warehouseId}/closingHistory/${closingId}`;
+  try {
+    await deleteDoc(doc(db, `warehouses/${warehouseId}/closingHistory`, closingId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

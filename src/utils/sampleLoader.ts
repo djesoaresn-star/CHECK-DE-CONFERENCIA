@@ -5,17 +5,19 @@ import {
   parseStockProductCsv,
 } from './csvParsers';
 
+const BASE_URL = import.meta.env.BASE_URL || './';
+
 export const SAMPLE_FILES = {
   cadastro: {
-    url: '/assets/aistudio/CADASTRO_DE_PRODUTOS_E_INVERS_ES_29c8853f.csv',
+    url: `${BASE_URL}assets/aistudio/CADASTRO_DE_PRODUTOS_E_INVERS_ES_29c8853f.csv`,
     name: 'CADASTRO_DE_PRODUTOS_E_INVERS_ES.csv',
   },
   stock: {
-    url: '/assets/aistudio/STOCK_PRODUCT-20261218-23481036580-20261218-074953274_a738cfca.csv',
+    url: `${BASE_URL}assets/aistudio/STOCK_PRODUCT-20261218-23481036580-20261218-074953274_a738cfca.csv`,
     name: 'STOCK_PRODUCT-20261218.csv',
   },
   fiscal: {
-    url: '/assets/aistudio/02.05.02_PW03064R_G10002_07465780_feb392f6.csv',
+    url: `${BASE_URL}assets/aistudio/02.05.02_PW03064R_G10002_07465780_feb392f6.csv`,
     name: '02.05.02_PW03064R_G10002.csv',
   },
 };

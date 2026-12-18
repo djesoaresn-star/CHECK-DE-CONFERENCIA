@@ -171,7 +171,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'ownerId', 'warehouseId', 'codigo', 'descricao', 'pallets', 'lastros', 'caixas',
           'totalSkusFisico', 'saldoSistema', 'divergencia', 'qtdCortar', 'status',
-          'motivo', 'conferenteNome', 'createdAt', 'updatedAt'
+          'motivo', 'conferenteNome', 'cortadorNome', 'fechadoAtIso', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.ownerId) &&
         isValidId(data.warehouseId) &&
@@ -187,6 +187,8 @@ service cloud.firestore {
         data.status in ['pendente', 'conferido', 'divergente', 'cortado', 'fechado'] &&
         data.motivo is string && data.motivo.size() <= 300 &&
         data.conferenteNome is string && data.conferenteNome.size() >= 1 && data.conferenteNome.size() <= 120 &&
+        (!('cortadorNome' in data) || (data.cortadorNome is string && data.cortadorNome.size() <= 120)) &&
+        (!('fechadoAtIso' in data) || (data.fechadoAtIso is string && data.fechadoAtIso.size() <= 64)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -224,7 +226,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'ownerId', 'warehouseId', 'id', 'codigo', 'descricao', 'saidaExigida',
           'totalSkusFisico', 'qtdCortar', 'fiscalSkuFechado', 'motivo',
-          'conferenteNome', 'dateKey', 'recordedAtIso', 'createdAt', 'updatedAt'
+          'conferenteNome', 'cortadorNome', 'dateKey', 'recordedAtIso', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.ownerId) &&
         isValidId(data.warehouseId) &&
@@ -237,10 +239,36 @@ service cloud.firestore {
         (data.fiscalSkuFechado is int || data.fiscalSkuFechado is float) &&
         data.motivo is string && data.motivo.size() <= 300 &&
         data.conferenteNome is string && data.conferenteNome.size() >= 1 && data.conferenteNome.size() <= 120 &&
+        (!('cortadorNome' in data) || (data.cortadorNome is string && data.cortadorNome.size() <= 120)) &&
         data.dateKey is string && data.dateKey.size() >= 8 && data.dateKey.size() <= 16 &&
         data.recordedAtIso is string && data.recordedAtIso.size() <= 64 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidDailyClosingRecord(data) {
+      return data.keys().hasAll([
+          'ownerId', 'warehouseId', 'id', 'dateKey', 'closedAtIso', 'responsavelNome',
+          'itensLancados', 'itensConferidos', 'itensCortados', 'skusCortados',
+          'stockFileName', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'warehouseId', 'id', 'dateKey', 'closedAtIso', 'responsavelNome',
+          'itensLancados', 'itensConferidos', 'itensCortados', 'skusCortados',
+          'stockFileName', 'createdAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        isValidId(data.warehouseId) &&
+        isValidId(data.id) &&
+        data.dateKey is string && data.dateKey.size() >= 8 && data.dateKey.size() <= 16 &&
+        data.closedAtIso is string && data.closedAtIso.size() <= 64 &&
+        data.responsavelNome is string && data.responsavelNome.size() >= 1 && data.responsavelNome.size() <= 120 &&
+        (data.itensLancados is int || data.itensLancados is float) && data.itensLancados >= 0 &&
+        (data.itensConferidos is int || data.itensConferidos is float) && data.itensConferidos >= 0 &&
+        (data.itensCortados is int || data.itensCortados is float) && data.itensCortados >= 0 &&
+        (data.skusCortados is int || data.skusCortados is float) && data.skusCortados >= 0 &&
+        data.stockFileName is string && data.stockFileName.size() <= 200 &&
+        data.createdAt is timestamp;
     }
 
     // --- Collection Rules ---
@@ -473,12 +501,11 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'descricao', 'pallets', 'lastros', 'caixas', 'totalSkusFisico',
               'saldoSistema', 'divergencia', 'qtdCortar', 'status',
-              'motivo', 'conferenteNome', 'updatedAt'
+              'motivo', 'conferenteNome', 'cortadorNome', 'fechadoAtIso', 'updatedAt'
             ])
           );
         allow delete: if isVerified() && isValidId(warehouseId) && isValidId(codigo) &&
           (existing().ownerId == request.auth.uid || isAdmin()) &&
-          (existing().status != 'fechado' || isAdmin()) &&
           isWarehouseOwner(warehouseId);
       }
 
@@ -537,11 +564,30 @@ service cloud.firestore {
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'descricao', 'saidaExigida', 'totalSkusFisico', 'qtdCortar',
-              'fiscalSkuFechado', 'motivo', 'conferenteNome', 'dateKey',
-              'recordedAtIso', 'updatedAt'
+              'fiscalSkuFechado', 'motivo', 'conferenteNome', 'cortadorNome',
+              'dateKey', 'recordedAtIso', 'updatedAt'
             ])
           );
         allow delete: if isVerified() && isValidId(warehouseId) && isValidId(entryId) &&
+          (existing().ownerId == request.auth.uid || isAdmin()) &&
+          isWarehouseOwner(warehouseId);
+      }
+
+      match /closingHistory/{closingId} {
+        allow get: if isSignedIn() && isValidId(warehouseId) && isValidId(closingId) &&
+          (existing().ownerId == request.auth.uid || isAdmin());
+        allow list: if isSignedIn() &&
+          (existing().ownerId == request.auth.uid || isAdmin());
+        allow create: if isVerified() && isValidId(warehouseId) && isValidId(closingId) &&
+          isValidDailyClosingRecord(incoming()) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().warehouseId == warehouseId &&
+          incoming().id == closingId &&
+          incoming().createdAt == request.time &&
+          isWarehouseOwner(warehouseId);
+        allow update: if isAdmin() && isValidId(warehouseId) && isValidId(closingId) &&
+          isValidDailyClosingRecord(incoming());
+        allow delete: if isVerified() && isValidId(warehouseId) && isValidId(closingId) &&
           (existing().ownerId == request.auth.uid || isAdmin()) &&
           isWarehouseOwner(warehouseId);
       }

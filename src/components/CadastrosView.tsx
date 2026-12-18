@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
@@ -98,6 +98,12 @@ export function CadastrosView({
   const [logoPreview, setLogoPreview] = useState(branding.logoDataUrl);
   const [savingBrand, setSavingBrand] = useState(false);
   const logoInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setCompanyName(branding.companyName);
+    setUnitCode(branding.unitCode);
+    setLogoPreview(branding.logoDataUrl);
+  }, [branding.companyName, branding.unitCode, branding.logoDataUrl]);
 
   const mergedItems = useMemo<MergedPlatformItem[]>(() => {
     const map = new Map<string, MergedPlatformItem>();
@@ -607,7 +613,7 @@ export function CadastrosView({
                     </div>
                     <div>
                       <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                        Grade (Col. E)
+                        Entrada / Grade
                       </label>
                       <input
                         type="number"
@@ -618,7 +624,7 @@ export function CadastrosView({
                     </div>
                     <div>
                       <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                        Reserva (Col. F)
+                        Reserva
                       </label>
                       <input
                         type="number"
@@ -629,7 +635,7 @@ export function CadastrosView({
                     </div>
                     <div>
                       <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                        Saída (Col. G)
+                        Saída
                       </label>
                       <input
                         type="number"
@@ -640,7 +646,7 @@ export function CadastrosView({
                     </div>
                     <div>
                       <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                        Disp. (Col. H)
+                        Disponível
                       </label>
                       <input
                         type="number"
@@ -683,7 +689,7 @@ export function CadastrosView({
                     <th className="py-3 px-4 text-right">Fator SKU</th>
                     <th className="py-3 px-4 text-right">Pallet</th>
                     <th className="py-3 px-4 text-right">Lastro</th>
-                    <th className="py-3 px-4 text-right">Grade / Col. H</th>
+                    <th className="py-3 px-4 text-right">Grade / Disponível</th>
                     <th className="py-3 px-4">Origem</th>
                     <th className="py-3 px-4 text-right">Ações</th>
                   </tr>
@@ -818,7 +824,7 @@ export function CadastrosView({
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-500 dark:text-slate-400 block">Col. H</span>
+                      <span className="text-slate-500 dark:text-slate-400 block">Disponível</span>
                       <span className="font-mono-num font-semibold text-slate-900 dark:text-white">
                         {item.stock?.saldoDisponivel ?? '—'}
                       </span>
