@@ -2,7 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
+  Eye,
+  EyeOff,
   ImagePlus,
+  KeyRound,
   Package,
   Pencil,
   Plus,
@@ -21,6 +24,7 @@ import type {
 } from '../types/warehouse';
 import { normalizeCode } from '../utils/csvParsers';
 import { compressLogoImage } from '../utils/imageUtils';
+import { hashPassword, normalizeLoginUsuario } from '../utils/passwordUtils';
 
 interface CadastrosViewProps {
   catalogItems: CatalogItem[];
@@ -87,6 +91,10 @@ export function CadastrosView({
   const [confirmDeleteMemberId, setConfirmDeleteMemberId] = useState<string | null>(null);
   const [userName, setUserName] = useState('');
   const [userEmail, setUserEmail] = useState('');
+  const [userLogin, setUserLogin] = useState('');
+  const [userPassword, setUserPassword] = useState('');
+  const [userPasswordConfirm, setUserPasswordConfirm] = useState('');
+  const [showUserPassword, setShowUserPassword] = useState(false);
   const [userRole, setUserRole] = useState<TeamMember['funcao']>('conferente');
   const [userUnit, setUserUnit] = useState(branding.unitCode || 'CDD PRINCIPAL');
   const [userActive, setUserActive] = useState(true);
@@ -263,6 +271,10 @@ export function CadastrosView({
     setEditingMemberId(null);
     setUserName('');
     setUserEmail('');
+    setUserLogin('');
+    setUserPassword('');
+    setUserPasswordConfirm('');
+    setShowUserPassword(false);
     setUserRole('conferente');
     setUserUnit(branding.unitCode || 'CDD PRINCIPAL');
     setUserActive(true);
@@ -274,6 +286,10 @@ export function CadastrosView({
     setEditingMemberId(member.id);
     setUserName(member.nome);
     setUserEmail(member.email);
+    setUserLogin(member.loginUsuario || '');
+    setUserPassword('');
+    setUserPasswordConfirm('');
+    setShowUserPassword(false);
     setUserRole(member.funcao);
     setUserUnit(member.unidade);
     setUserActive(member.ativo);
@@ -287,12 +303,73 @@ export function CadastrosView({
       setFeedback({ type: 'error', text: 'Informe o nome do usuário.' });
       return;
     }
+
+    const normalizedLogin = normalizeLoginUsuario(userLogin);
+    if (userLogin.trim() && normalizedLogin.length < 3) {
+      setFeedback({
+        type: 'error',
+        text: 'O usuário de login deve ter ao menos 3 caracteres (letras, números, ponto, traço ou sublinhado).',
+      });
+      return;
+    }
+    if (normalizedLogin) {
+      const duplicate = teamMembers.find(
+        (m) =>
+          m.id !== editingMemberId &&
+          m.loginUsuario &&
+          normalizeLoginUsuario(m.loginUsuario) === normalizedLogin
+      );
+      if (duplicate) {
+        setFeedback({
+          type: 'error',
+          text: `O usuário "${normalizedLogin}" já está em uso por ${duplicate.nome}.`,
+        });
+        return;
+      }
+    }
+
+    if (userPassword || userPasswordConfirm) {
+      if (!normalizedLogin) {
+        setFeedback({
+          type: 'error',
+          text: 'Informe um Usuário (Login) antes de definir a senha.',
+        });
+        return;
+      }
+      if (userPassword.length < 6) {
+        setFeedback({
+          type: 'error',
+          text: 'A senha deve ter no mínimo 6 caracteres.',
+        });
+        return;
+      }
+      if (userPassword !== userPasswordConfirm) {
+        setFeedback({
+          type: 'error',
+          text: 'As senhas digitadas não coincidem.',
+        });
+        return;
+      }
+    }
+
     setSavingUser(true);
     setFeedback(null);
     try {
+      const existingMember = editingMemberId
+        ? teamMembers.find((m) => m.id === editingMemberId)
+        : undefined;
       const id =
         editingMemberId ||
         `usr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+
+      let passwordHash = existingMember?.passwordHash;
+      let passwordSalt = existingMember?.passwordSalt;
+      if (userPassword) {
+        const hashed = await hashPassword(userPassword);
+        passwordHash = hashed.passwordHash;
+        passwordSalt = hashed.passwordSalt;
+      }
+
       await onSaveTeamMember({
         id,
         nome: userName.trim().slice(0, 120),
@@ -300,14 +377,19 @@ export function CadastrosView({
         funcao: userRole,
         unidade: userUnit.trim().slice(0, 40) || 'ARMAZÉM',
         ativo: userActive,
+        loginUsuario: normalizedLogin || undefined,
+        passwordHash,
+        passwordSalt,
       });
       setShowUserForm(false);
       setEditingMemberId(null);
+      setUserPassword('');
+      setUserPasswordConfirm('');
       setFeedback({
         type: 'success',
         text: editingMemberId
-          ? `Usuário "${userName.trim()}" atualizado.`
-          : `Usuário "${userName.trim()}" cadastrado na equipe.`,
+          ? `Usuário "${userName.trim()}" atualizado.${userPassword ? ' Nova senha salva com criptografia.' : ''}`
+          : `Usuário "${userName.trim()}" cadastrado${normalizedLogin ? ` (login: ${normalizedLogin})` : ''}.`,
       });
     } catch (err) {
       setFeedback({
@@ -971,6 +1053,68 @@ export function CadastrosView({
                 </div>
               </div>
 
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-3">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <KeyRound className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                  Acesso por Usuário e Senha
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Usuário (Login)
+                    </label>
+                    <input
+                      type="text"
+                      value={userLogin}
+                      onChange={(e) => setUserLogin(e.target.value.toUpperCase())}
+                      placeholder="Ex.: G1088"
+                      maxLength={40}
+                      autoComplete="off"
+                      className="w-full min-h-[44px] px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-mono-num text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      {editingMemberId ? 'Nova Senha (opcional)' : 'Senha (mín. 6 caracteres)'}
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showUserPassword ? 'text' : 'password'}
+                        value={userPassword}
+                        onChange={(e) => setUserPassword(e.target.value)}
+                        placeholder={editingMemberId ? 'Deixe em branco p/ manter' : '••••••••'}
+                        autoComplete="new-password"
+                        className="w-full min-h-[44px] pl-3 pr-10 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowUserPassword((prev) => !prev)}
+                        aria-label={showUserPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                      >
+                        {showUserPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Confirmar Senha
+                    </label>
+                    <input
+                      type={showUserPassword ? 'text' : 'password'}
+                      value={userPasswordConfirm}
+                      onChange={(e) => setUserPasswordConfirm(e.target.value)}
+                      placeholder="Repita a senha"
+                      autoComplete="new-password"
+                      className="w-full min-h-[44px] px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  A senha é salva exclusivamente como hash criptografado (PBKDF2-SHA256) e nunca é exibida em texto puro.
+                </p>
+              </div>
+
               <label className="inline-flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1047,8 +1191,26 @@ export function CadastrosView({
                         <div className="text-xs text-slate-500 dark:text-slate-400 uppercase tracking-wide mt-0.5">
                           {member.funcao} · {member.unidade || 'ARMAZÉM'}
                         </div>
+                        {member.loginUsuario && (
+                          <div className="flex flex-wrap items-center gap-2 mt-1 text-xs">
+                            <span className="font-mono-num font-semibold text-slate-700 dark:text-slate-200">
+                              Login: {member.loginUsuario}
+                            </span>
+                            <span
+                              className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
+                                member.passwordHash && member.passwordSalt
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400'
+                                  : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                              }`}
+                            >
+                              {member.passwordHash && member.passwordSalt
+                                ? 'Senha definida'
+                                : 'Definir no 1º acesso'}
+                            </span>
+                          </div>
+                        )}
                         {member.email && (
-                          <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          <div className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
                             {member.email}
                           </div>
                         )}

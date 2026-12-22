@@ -530,6 +530,9 @@ export function subscribeTeamMembers(
           funcao: m.funcao,
           unidade: m.unidade || '',
           ativo: Boolean(m.ativo),
+          loginUsuario: typeof m.loginUsuario === 'string' ? m.loginUsuario : undefined,
+          passwordHash: typeof m.passwordHash === 'string' ? m.passwordHash : undefined,
+          passwordSalt: typeof m.passwordSalt === 'string' ? m.passwordSalt : undefined,
         } satisfies TeamMember;
       });
       onData(members);
@@ -699,7 +702,7 @@ export async function upsertTeamMember(
 ): Promise<void> {
   const path = `warehouses/${warehouseId}/teamMembers/${member.id}`;
   const ref = doc(db, `warehouses/${warehouseId}/teamMembers`, member.id);
-  const updatePayload = {
+  const updatePayload: Record<string, unknown> = {
     nome: member.nome.slice(0, 120),
     email: member.email.slice(0, 254),
     funcao: member.funcao,
@@ -707,6 +710,15 @@ export async function upsertTeamMember(
     ativo: member.ativo,
     updatedAt: serverTimestamp(),
   };
+  if (typeof member.loginUsuario === 'string') {
+    updatePayload.loginUsuario = member.loginUsuario.slice(0, 40);
+  }
+  if (typeof member.passwordHash === 'string' && member.passwordHash.length > 0) {
+    updatePayload.passwordHash = member.passwordHash.slice(0, 128);
+  }
+  if (typeof member.passwordSalt === 'string' && member.passwordSalt.length > 0) {
+    updatePayload.passwordSalt = member.passwordSalt.slice(0, 64);
+  }
 
   try {
     if (isExisting) {

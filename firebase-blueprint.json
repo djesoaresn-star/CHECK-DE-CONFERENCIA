@@ -188,6 +188,18 @@
         "ativo": {
           "type": "boolean"
         },
+        "loginUsuario": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "passwordHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "passwordSalt": {
+          "type": "string",
+          "maxLength": 64
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

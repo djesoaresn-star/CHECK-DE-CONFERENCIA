@@ -96,7 +96,10 @@ service cloud.firestore {
 
     function isValidTeamMember(data) {
       return data.keys().hasAll(['ownerId', 'id', 'nome', 'email', 'funcao', 'unidade', 'ativo', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerId', 'id', 'nome', 'email', 'funcao', 'unidade', 'ativo', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'ownerId', 'id', 'nome', 'email', 'funcao', 'unidade', 'ativo',
+          'loginUsuario', 'passwordHash', 'passwordSalt', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.ownerId) &&
         isValidId(data.id) &&
         data.nome is string && data.nome.size() >= 1 && data.nome.size() <= 120 &&
@@ -104,6 +107,9 @@ service cloud.firestore {
         data.funcao in ['conferente', 'supervisor', 'coordenador'] &&
         data.unidade is string && data.unidade.size() <= 40 &&
         data.ativo is bool &&
+        (!('loginUsuario' in data) || (data.loginUsuario is string && data.loginUsuario.size() <= 40)) &&
+        (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() <= 128)) &&
+        (!('passwordSalt' in data) || (data.passwordSalt is string && data.passwordSalt.size() <= 64)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -380,7 +386,8 @@ service cloud.firestore {
           isWarehouseOwner(warehouseId) && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'nome', 'email', 'funcao', 'unidade', 'ativo', 'updatedAt'
+              'nome', 'email', 'funcao', 'unidade', 'ativo',
+              'loginUsuario', 'passwordHash', 'passwordSalt', 'updatedAt'
             ])
           );
         allow delete: if isVerified() && isValidId(warehouseId) && isValidId(memberId) &&

@@ -1,15 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   AlertTriangle,
   ChevronRight,
   ClipboardCheck,
   Cloud,
   CloudOff,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   FolderPlus,
   FolderUp,
   History,
+  KeyRound,
   ListChecks,
   LogIn,
   LogOut,
@@ -20,6 +29,7 @@ import {
   PanelLeftOpen,
   Search,
   Sun,
+  UserRound,
   X,
 } from 'lucide-react';
 import { AvailabilityCheckView } from './components/AvailabilityCheckView';
@@ -67,12 +77,14 @@ import type {
   EnrichedStockRow,
   FiscalItem,
   LocalBackupBundle,
+  LocalOperatorSession,
   PhysicalCount,
   StockItem,
   TeamMember,
   WarehouseMeta,
 } from './types/warehouse';
 import { exportDailyCheckPdf } from './utils/pdfReport';
+import { hashPassword, normalizeLoginUsuario, verifyPassword } from './utils/passwordUtils';
 import { loadBundledSampleData, SAMPLE_FILES } from './utils/sampleLoader';
 
 const DEFAULT_META: WarehouseMeta = {
@@ -96,6 +108,85 @@ const BRANDING_CACHE_KEY = 'gradecheck_branding_v1';
 const TEAM_CACHE_KEY = 'gradecheck_team_v1';
 const THEME_CACHE_KEY = 'gradecheck_theme_v1';
 const WORKSPACE_MIRROR_KEY = 'gradecheck_workspace_mirror_v1';
+const OPERATOR_SESSION_KEY = 'gradecheck_operator_session_v1';
+
+// Non-secret pre-registered operator profiles (passwords are NEVER hardcoded in source)
+const DEFAULT_SEEDED_OPERATORS: TeamMember[] = [
+  {
+    id: 'usr_g1088',
+    nome: 'Gilson Rosa',
+    email: '',
+    funcao: 'conferente',
+    unidade: 'CDD PRINCIPAL',
+    ativo: true,
+    loginUsuario: 'G1088',
+  },
+];
+
+function ensureSeededOperators(list: TeamMember[]): TeamMember[] {
+  const next = [...list];
+  for (const seed of DEFAULT_SEEDED_OPERATORS) {
+    const seedLogin = seed.loginUsuario ? normalizeLoginUsuario(seed.loginUsuario) : '';
+    const exists = next.some(
+      (m) =>
+        m.id === seed.id ||
+        (seedLogin && m.loginUsuario && normalizeLoginUsuario(m.loginUsuario) === seedLogin)
+    );
+    if (!exists) {
+      next.push(seed);
+    }
+  }
+  return next;
+}
+
+function mergeTeamMembers(base: TeamMember[], extra: TeamMember[]): TeamMember[] {
+  const byId = new Map<string, TeamMember>();
+  for (const item of [...base, ...extra]) {
+    const prev = byId.get(item.id);
+    if (!prev) {
+      byId.set(item.id, item);
+      continue;
+    }
+    const prevHasPwd = Boolean(prev.passwordHash && prev.passwordSalt);
+    const itemHasPwd = Boolean(item.passwordHash && item.passwordSalt);
+    if (itemHasPwd || !prevHasPwd) {
+      byId.set(item.id, { ...prev, ...item });
+    } else {
+      byId.set(item.id, { ...item, passwordHash: prev.passwordHash, passwordSalt: prev.passwordSalt });
+    }
+  }
+  return ensureSeededOperators(Array.from(byId.values()));
+}
+
+function readOperatorSession(): LocalOperatorSession | null {
+  try {
+    const raw = sessionStorage.getItem(OPERATOR_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalOperatorSession>;
+    if (!parsed || !parsed.id || !parsed.nome || !parsed.loginUsuario) return null;
+    return {
+      id: parsed.id,
+      nome: parsed.nome,
+      loginUsuario: parsed.loginUsuario,
+      funcao: parsed.funcao || 'conferente',
+      unidade: parsed.unidade || 'CDD PRINCIPAL',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveOperatorSession(session: LocalOperatorSession | null) {
+  try {
+    if (!session) {
+      sessionStorage.removeItem(OPERATOR_SESSION_KEY);
+      return;
+    }
+    sessionStorage.setItem(OPERATOR_SESSION_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function readCachedBranding(): BrandingSetting {
   try {
@@ -115,11 +206,11 @@ function readCachedBranding(): BrandingSetting {
 function readCachedTeam(): TeamMember[] {
   try {
     const raw = localStorage.getItem(TEAM_CACHE_KEY);
-    if (!raw) return [];
+    if (!raw) return ensureSeededOperators([]);
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    return ensureSeededOperators(Array.isArray(parsed) ? parsed : []);
   } catch {
-    return [];
+    return ensureSeededOperators([]);
   }
 }
 
@@ -185,8 +276,17 @@ function BrandLogo({
 function WarehouseApp() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [localOperator, setLocalOperator] = useState<LocalOperatorSession | null>(readOperatorSession);
   const [demoMode, setDemoMode] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+
+  const [loginUserInput, setLoginUserInput] = useState('');
+  const [loginPasswordInput, setLoginPasswordInput] = useState('');
+  const [loginShowPassword, setLoginShowPassword] = useState(false);
+  const [loginSubmitting, setLoginSubmitting] = useState(false);
+  const [firstAccessMember, setFirstAccessMember] = useState<TeamMember | null>(null);
+  const [firstAccessPass, setFirstAccessPass] = useState('');
+  const [firstAccessConfirm, setFirstAccessConfirm] = useState('');
 
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -256,7 +356,7 @@ function WarehouseApp() {
   // Persist local hybrid mirror whenever workspace data changes after initial hydration
   useEffect(() => {
     if (!hydratedWorkspaceRef.current) return;
-    if (!user && !demoMode) return;
+    if (!user && !demoMode && !localOperator) return;
     writeWorkspaceMirror({
       version: 1,
       exportedAtIso: new Date().toISOString(),
@@ -273,6 +373,7 @@ function WarehouseApp() {
   }, [
     user,
     demoMode,
+    localOperator,
     meta,
     branding,
     teamMembers,
@@ -283,6 +384,12 @@ function WarehouseApp() {
     cutHistory,
     closingHistory,
   ]);
+
+  // Restore local workspace if operator session survived a page refresh without Firebase Google auth
+  useEffect(() => {
+    if (!authReady || user || !localOperator || hydratedWorkspaceRef.current) return;
+    enterDemoMode();
+  }, [authReady, user, localOperator]);
 
   // Real-time multi-device Firestore subscriptions + one-time legacy migration/seeding
   useEffect(() => {
@@ -433,9 +540,10 @@ function WarehouseApp() {
         unsubs.push(
           subscribeTeamMembers(whMeta.id, currentUser.uid, (members) => {
             if (!active) return;
-            setTeamMembers(members);
+            const mergedMembers = ensureSeededOperators(members);
+            setTeamMembers(mergedMembers);
             try {
-              localStorage.setItem(TEAM_CACHE_KEY, JSON.stringify(members));
+              localStorage.setItem(TEAM_CACHE_KEY, JSON.stringify(mergedMembers));
             } catch {
               // Ignore
             }
@@ -493,7 +601,7 @@ function WarehouseApp() {
       ) {
         setMeta(mirror.meta);
         setBranding(mirror.branding);
-        setTeamMembers(mirror.teamMembers);
+        setTeamMembers(mergeTeamMembers(mirror.teamMembers, readCachedTeam()));
         setCatalogItems(mirror.catalogItems);
         setStockItems(mirror.stockItems);
         setFiscalItems(mirror.fiscalItems);
@@ -526,6 +634,166 @@ function WarehouseApp() {
     }
   }
 
+  function findOperatorByLogin(normalizedLogin: string): TeamMember | undefined {
+    const candidates = ensureSeededOperators([
+      ...teamMembers,
+      ...(readWorkspaceMirror()?.teamMembers || []),
+    ]);
+    // Prefer a record that already has a password hash saved if duplicates exist
+    const matches = candidates.filter(
+      (m) => m.loginUsuario && normalizeLoginUsuario(m.loginUsuario) === normalizedLogin
+    );
+    return matches.find((m) => Boolean(m.passwordHash && m.passwordSalt)) || matches[0];
+  }
+
+  async function handleCredentialLogin(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    const rawUser = loginUserInput.trim();
+    if (!rawUser) {
+      setAuthError('Informe seu usuário (ex.: G1088) ou e-mail.');
+      return;
+    }
+
+    setLoginSubmitting(true);
+    try {
+      // Firebase Email/Password authentication when user provides an email address
+      if (rawUser.includes('@')) {
+        if (!loginPasswordInput) {
+          setAuthError('Informe sua senha.');
+          return;
+        }
+        await signInWithEmailAndPassword(auth, rawUser, loginPasswordInput);
+        setLoginPasswordInput('');
+        return;
+      }
+
+      const normalizedLogin = normalizeLoginUsuario(rawUser);
+      if (normalizedLogin.length < 3) {
+        setAuthError('Usuário ou senha inválidos.');
+        return;
+      }
+
+      const member = findOperatorByLogin(normalizedLogin);
+      if (!member) {
+        setAuthError('Usuário ou senha inválidos.');
+        return;
+      }
+      if (!member.ativo) {
+        setAuthError('Este usuário está inativo. Procure o supervisor.');
+        return;
+      }
+
+      // First-access flow for pre-registered operators without a password defined yet
+      if (!member.passwordHash || !member.passwordSalt) {
+        setFirstAccessMember(member);
+        setFirstAccessPass('');
+        setFirstAccessConfirm('');
+        setLoginPasswordInput('');
+        setAuthError(null);
+        return;
+      }
+
+      if (!loginPasswordInput) {
+        setAuthError('Informe sua senha.');
+        return;
+      }
+
+      const valid = await verifyPassword(
+        loginPasswordInput,
+        member.passwordHash,
+        member.passwordSalt
+      );
+      if (!valid) {
+        setAuthError('Usuário ou senha inválidos.');
+        return;
+      }
+
+      const session: LocalOperatorSession = {
+        id: member.id,
+        nome: member.nome,
+        loginUsuario: normalizedLogin,
+        funcao: member.funcao,
+        unidade: member.unidade,
+      };
+      saveOperatorSession(session);
+      setLocalOperator(session);
+      setLoginPasswordInput('');
+      await enterDemoMode();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('auth/operation-not-allowed')) {
+        setAuthError(
+          'O login por E-mail/Senha ainda não foi ativado no Firebase Console (Authentication > Sign-in method > E-mail/senha). Use seu código de usuário ou entre com Google.'
+        );
+      } else if (
+        msg.includes('auth/invalid-credential') ||
+        msg.includes('auth/wrong-password') ||
+        msg.includes('auth/user-not-found')
+      ) {
+        setAuthError('E-mail ou senha inválidos.');
+      } else if (msg.includes('auth/too-many-requests')) {
+        setAuthError('Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.');
+      } else {
+        setAuthError(msg || 'Não foi possível validar o acesso.');
+      }
+    } finally {
+      setLoginSubmitting(false);
+    }
+  }
+
+  async function handleFirstAccessSetup(e: React.FormEvent) {
+    e.preventDefault();
+    if (!firstAccessMember) return;
+    setAuthError(null);
+
+    if (firstAccessPass.length < 6) {
+      setAuthError('A nova senha deve ter no mínimo 6 caracteres.');
+      return;
+    }
+    if (firstAccessPass !== firstAccessConfirm) {
+      setAuthError('As senhas digitadas não coincidem.');
+      return;
+    }
+
+    setLoginSubmitting(true);
+    try {
+      const { passwordHash, passwordSalt } = await hashPassword(firstAccessPass);
+      const loginCode = normalizeLoginUsuario(firstAccessMember.loginUsuario || loginUserInput);
+      const updatedMember: TeamMember = {
+        ...firstAccessMember,
+        loginUsuario: loginCode,
+        passwordHash,
+        passwordSalt,
+      };
+      const mergedNow = mergeTeamMembers(readCachedTeam(), [updatedMember]);
+      try {
+        localStorage.setItem(TEAM_CACHE_KEY, JSON.stringify(mergedNow));
+      } catch {
+        // Ignore storage errors
+      }
+      await handleSaveTeamMember(updatedMember);
+
+      const session: LocalOperatorSession = {
+        id: updatedMember.id,
+        nome: updatedMember.nome,
+        loginUsuario: loginCode,
+        funcao: updatedMember.funcao,
+        unidade: updatedMember.unidade,
+      };
+      saveOperatorSession(session);
+      setLocalOperator(session);
+      setFirstAccessMember(null);
+      setFirstAccessPass('');
+      setFirstAccessConfirm('');
+      await enterDemoMode();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Erro ao definir senha inicial.');
+    } finally {
+      setLoginSubmitting(false);
+    }
+  }
+
   async function handleGoogleLogin() {
     setAuthError(null);
     try {
@@ -535,7 +803,7 @@ function WarehouseApp() {
       if (msg.includes('unauthorized-domain')) {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'este domínio';
         setAuthError(
-          `Domínio "${host}" ainda não autorizado no Firebase Authentication. Adicione "${host}" em Domínios Autorizados no console do Firebase ou acesse pelo Modo Local.`
+          `Domínio "${host}" ainda não autorizado no Firebase Authentication. Adicione "${host}" em Domínios Autorizados no console do Firebase ou acesse com Usuário e Senha.`
         );
       } else {
         setAuthError(msg || 'Não foi possível concluir o login com Google.');
@@ -545,7 +813,16 @@ function WarehouseApp() {
 
   async function handleSignOut() {
     hydratedWorkspaceRef.current = false;
-    await signOut(auth);
+    saveOperatorSession(null);
+    setLocalOperator(null);
+    setFirstAccessMember(null);
+    setFirstAccessPass('');
+    setFirstAccessConfirm('');
+    setLoginPasswordInput('');
+    setAuthError(null);
+    if (auth.currentUser) {
+      await signOut(auth);
+    }
     setCatalogItems([]);
     setStockItems([]);
     setFiscalItems([]);
@@ -1250,14 +1527,14 @@ function WarehouseApp() {
     );
   }
 
-  // LOGIN SCREEN (with custom JPG/PNG company logo + dark mode support)
-  if (!user && !demoMode) {
+  // LOGIN SCREEN (Username + Password primary form, first-access setup, Google sync & local mode)
+  if (!user && !demoMode && !localOperator) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4 sm:p-6">
-        <div className="max-w-lg w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 space-y-6 shadow-sm">
+        <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 space-y-5 shadow-sm">
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-center gap-3.5 min-w-0">
-              <BrandLogo branding={branding} sizeClass="w-14 h-14" />
+              <BrandLogo branding={branding} sizeClass="w-12 h-12" />
               <div className="min-w-0">
                 <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white truncate">
                   Grade<span className="text-amber-500">Check</span>
@@ -1279,16 +1556,10 @@ function WarehouseApp() {
           </div>
 
           <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            Controle de disponibilidade da grade Ambev, contagem física do conferente em Pallet,
-            Lastro e Caixa, histórico de cortes e conciliação fiscal 02.05.02 em tempo real.
+            {firstAccessMember
+              ? `Primeiro acesso de ${firstAccessMember.nome} (${firstAccessMember.loginUsuario}). Defina sua senha pessoal para entrar.`
+              : 'Acesse com seu usuário e senha para iniciar a conferência física, controle de cortes e conciliação.'}
           </p>
-
-          <div className="space-y-2 text-sm text-slate-700 dark:text-slate-300 border-t border-b border-slate-100 dark:border-slate-800 py-4">
-            <div>• Sincronização em tempo real entre computador e celular</div>
-            <div>• Cache offline e cópia local para zero perda de dados</div>
-            <div>• Contagem Pallet + Lastro + Caixa comparada à Saída da grade</div>
-            <div>• Relatório de histórico de cortes e oportunidades de melhoria</div>
-          </div>
 
           {authError && (
             <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-800 dark:text-red-300">
@@ -1296,13 +1567,174 @@ function WarehouseApp() {
             </div>
           )}
 
-          <div className="space-y-3">
+          {firstAccessMember ? (
+            <form onSubmit={handleFirstAccessSetup} className="space-y-3.5">
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 flex items-center gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+                <KeyRound className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>
+                  A senha será salva apenas em formato criptografado (PBKDF2-SHA256) no dispositivo/banco.
+                </span>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="first-access-pass"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Nova Senha (mín. 6 caracteres)
+                </label>
+                <div className="relative">
+                  <input
+                    id="first-access-pass"
+                    type={loginShowPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    autoFocus
+                    autoComplete="new-password"
+                    value={firstAccessPass}
+                    onChange={(e) => setFirstAccessPass(e.target.value)}
+                    placeholder="Crie sua senha"
+                    className="w-full min-h-[46px] pl-3.5 pr-11 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setLoginShowPassword((prev) => !prev)}
+                    aria-label={loginShowPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    {loginShowPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="first-access-confirm"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Confirmar Senha
+                </label>
+                <input
+                  id="first-access-confirm"
+                  type={loginShowPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  value={firstAccessConfirm}
+                  onChange={(e) => setFirstAccessConfirm(e.target.value)}
+                  placeholder="Repita a senha"
+                  className="w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+              </div>
+
+              <div className="flex gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFirstAccessMember(null);
+                    setFirstAccessPass('');
+                    setFirstAccessConfirm('');
+                    setAuthError(null);
+                  }}
+                  className="min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-medium hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+                >
+                  Voltar
+                </button>
+                <button
+                  type="submit"
+                  disabled={loginSubmitting}
+                  className="flex-1 min-h-[46px] inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 text-sm font-semibold rounded-xl hover:bg-slate-800 dark:hover:bg-amber-400 disabled:opacity-50 transition-colors"
+                >
+                  <KeyRound className="w-4 h-4" />
+                  {loginSubmitting ? 'Salvando...' : 'Salvar Senha e Entrar'}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={handleCredentialLogin} className="space-y-3.5">
+              <div>
+                <label
+                  htmlFor="login-usuario"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Usuário ou E-mail
+                </label>
+                <div className="relative">
+                  <UserRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="login-usuario"
+                    type="text"
+                    required
+                    autoComplete="username"
+                    value={loginUserInput}
+                    onChange={(e) => setLoginUserInput(e.target.value)}
+                    placeholder="Ex.: G1088"
+                    className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="login-senha"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Senha
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="login-senha"
+                    type={loginShowPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    value={loginPasswordInput}
+                    onChange={(e) => setLoginPasswordInput(e.target.value)}
+                    placeholder="Digite sua senha (ou deixe vazio no 1º acesso)"
+                    className="w-full min-h-[46px] pl-10 pr-11 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setLoginShowPassword((prev) => !prev)}
+                    aria-label={loginShowPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    {loginShowPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  Operador pré-cadastrado: <span className="font-mono-num font-semibold">G1088</span> (Gilson Rosa). No primeiro acesso, defina a senha.
+                </p>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loginSubmitting || loadingData}
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 text-sm font-semibold rounded-xl hover:bg-slate-800 dark:hover:bg-amber-400 disabled:opacity-50 transition-colors"
+              >
+                <LogIn className="w-4 h-4" />
+                {loginSubmitting ? 'Validando...' : 'Entrar'}
+              </button>
+            </form>
+          )}
+
+          <div className="relative py-1">
+            <div className="absolute inset-0 flex items-center">
+              <div className="w-full border-t border-slate-200 dark:border-slate-800" />
+            </div>
+            <div className="relative flex justify-center text-[11px] uppercase tracking-wider">
+              <span className="bg-white dark:bg-slate-900 px-3 text-slate-400">
+                ou acesse via
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
             <button
               type="button"
               onClick={handleGoogleLogin}
-              className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 text-sm font-semibold rounded-xl hover:bg-slate-800 dark:hover:bg-amber-400 transition-colors"
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
             >
-              <LogIn className="w-4 h-4" />
+              <Cloud className="w-4 h-4 text-amber-500" />
               Entrar com Google (Sincronizar Web e Celular)
             </button>
 
@@ -1310,9 +1742,9 @@ function WarehouseApp() {
               type="button"
               onClick={enterDemoMode}
               disabled={loadingData}
-              className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 text-sm font-medium rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+              className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-slate-500 dark:text-slate-400 text-xs font-medium rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
             >
-              <FileSpreadsheet className="w-4 h-4" />
+              <FileSpreadsheet className="w-3.5 h-3.5" />
               {loadingData ? 'Carregando arquivos...' : 'Entrar no Modo Local / Demonstração'}
             </button>
           </div>
@@ -1393,6 +1825,7 @@ function WarehouseApp() {
       )
     : undefined;
   const operatorName =
+    localOperator?.nome ||
     matchedLoggedMember?.nome ||
     user?.displayName ||
     user?.email ||
@@ -1482,7 +1915,7 @@ function WarehouseApp() {
                     {operatorName}
                   </div>
                   <div className="text-[10px] text-slate-400 uppercase tracking-wide truncate">
-                    • Conferência / Gestão
+                    {localOperator ? `• Login ${localOperator.loginUsuario}` : '• Conferência / Gestão'}
                   </div>
                 </div>
               </div>
@@ -1592,7 +2025,7 @@ function WarehouseApp() {
             {!collapsed && <span>{darkMode ? 'Tema Claro' : 'Tema Escuro'}</span>}
           </button>
 
-          {user ? (
+          {user || localOperator ? (
             <button
               type="button"
               onClick={handleSignOut}
@@ -1703,7 +2136,7 @@ function WarehouseApp() {
               )}
             </button>
 
-            {user ? (
+            {user || localOperator ? (
               <button
                 type="button"
                 onClick={handleSignOut}

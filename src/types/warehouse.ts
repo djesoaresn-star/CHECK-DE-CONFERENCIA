@@ -37,6 +37,17 @@ export interface TeamMember {
   funcao: 'conferente' | 'supervisor' | 'coordenador';
   unidade: string;
   ativo: boolean;
+  loginUsuario?: string;
+  passwordHash?: string;
+  passwordSalt?: string;
+}
+
+export interface LocalOperatorSession {
+  id: string;
+  nome: string;
+  loginUsuario: string;
+  funcao: TeamMember['funcao'];
+  unidade: string;
 }
 
 export interface CatalogItem {
