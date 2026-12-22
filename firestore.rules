@@ -43,16 +43,59 @@ service cloud.firestore {
         get(/databases/$(database)/documents/warehouses/$(warehouseId)).data.ownerId == request.auth.uid;
     }
 
+    function isValidInviteCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 24 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isWarehouseMember(warehouseId) {
+      return isSignedIn() && (
+        isWarehouseOwner(warehouseId) ||
+        isAdmin() ||
+        exists(/databases/$(database)/documents/warehouses/$(warehouseId)/members/$(request.auth.uid))
+      );
+    }
+
+    function isValidActiveInviteForWarehouse(inviteCode, warehouseId) {
+      return isValidInviteCode(inviteCode) &&
+        exists(/databases/$(database)/documents/warehouseInvites/$(inviteCode)) &&
+        get(/databases/$(database)/documents/warehouseInvites/$(inviteCode)).data.active == true &&
+        get(/databases/$(database)/documents/warehouseInvites/$(inviteCode)).data.warehouseId == warehouseId;
+    }
+
     // --- Entity Validation Blueprints ---
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'activeWarehouseId', 'createdAt', 'updatedAt']) &&
         isValidId(data.uid) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
         data.role in ['conferente', 'supervisor'] &&
+        (!('activeWarehouseId' in data) || isValidId(data.activeWarehouseId)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidWarehouseInvite(data) {
+      return data.keys().hasAll(['code', 'warehouseId', 'warehouseName', 'ownerId', 'active', 'createdAt']) &&
+        data.keys().hasOnly(['code', 'warehouseId', 'warehouseName', 'ownerId', 'active', 'createdAt']) &&
+        isValidInviteCode(data.code) &&
+        isValidId(data.warehouseId) &&
+        data.warehouseName is string && data.warehouseName.size() >= 1 && data.warehouseName.size() <= 120 &&
+        isValidId(data.ownerId) &&
+        data.active is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidWarehouseMember(data) {
+      return data.keys().hasAll(['warehouseId', 'memberUid', 'email', 'displayName', 'role', 'inviteCode', 'joinedAt']) &&
+        data.keys().hasOnly(['warehouseId', 'memberUid', 'email', 'displayName', 'role', 'inviteCode', 'joinedAt']) &&
+        isValidId(data.warehouseId) &&
+        isValidId(data.memberUid) &&
+        data.email is string && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.role in ['conferente', 'supervisor'] &&
+        isValidInviteCode(data.inviteCode) &&
+        data.joinedAt is timestamp;
     }
 
     function isValidWarehouse(data) {
@@ -303,15 +346,37 @@ service cloud.firestore {
             request.auth.uid == userId &&
             incoming().role == existing().role &&
             incoming().email == existing().email &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeWarehouseId', 'updatedAt']) &&
+            (!('activeWarehouseId' in incoming()) || isWarehouseMember(incoming().activeWarehouseId))
           )
         );
       allow delete: if isAdmin() && isValidId(userId);
     }
 
+    match /warehouseInvites/{inviteCode} {
+      allow get: if isVerified() && isValidInviteCode(inviteCode);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidInviteCode(inviteCode) &&
+        isValidWarehouseInvite(incoming()) &&
+        incoming().code == inviteCode &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        isWarehouseOwner(incoming().warehouseId);
+      allow update: if isVerified() && isValidInviteCode(inviteCode) &&
+        isValidWarehouseInvite(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().warehouseId == existing().warehouseId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        (existing().ownerId == request.auth.uid || isAdmin()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['active']);
+      allow delete: if isVerified() && isValidInviteCode(inviteCode) &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
     match /warehouses/{warehouseId} {
       allow get: if isSignedIn() && isValidId(warehouseId) &&
-        (existing().ownerId == request.auth.uid || isAdmin());
+        (existing().ownerId == request.auth.uid || isWarehouseMember(warehouseId));
       allow list: if isSignedIn() &&
         (existing().ownerId == request.auth.uid || isAdmin());
       allow create: if isVerified() && isValidId(warehouseId) &&
@@ -325,65 +390,88 @@ service cloud.firestore {
         incoming().id == existing().id &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        (existing().ownerId == request.auth.uid || isAdmin()) && (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'stockFileName', 'cadastroFileName', 'fiscalFileName',
-            'stockUpdatedAt', 'cadastroUpdatedAt', 'fiscalUpdatedAt',
-            'maxSkuThreshold', 'onlyWithSaida', 'stockCount', 'cadastroCount',
-            'fiscalCount', 'updatedAt'
-          ])
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'stockFileName', 'cadastroFileName', 'fiscalFileName',
+              'stockUpdatedAt', 'cadastroUpdatedAt', 'fiscalUpdatedAt',
+              'maxSkuThreshold', 'onlyWithSaida', 'stockCount', 'cadastroCount',
+              'fiscalCount', 'updatedAt'
+            ])
+          ) || (
+            isWarehouseMember(warehouseId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'stockFileName', 'cadastroFileName', 'fiscalFileName',
+              'stockUpdatedAt', 'cadastroUpdatedAt', 'fiscalUpdatedAt',
+              'maxSkuThreshold', 'onlyWithSaida', 'stockCount', 'cadastroCount',
+              'fiscalCount', 'updatedAt'
+            ])
+          )
         );
       allow delete: if isVerified() && isValidId(warehouseId) &&
         (existing().ownerId == request.auth.uid || isAdmin());
 
+      match /members/{memberUid} {
+        allow get: if isSignedIn() && isValidId(warehouseId) && isValidId(memberUid) &&
+          (request.auth.uid == memberUid || isWarehouseOwner(warehouseId) || isAdmin());
+        allow list: if isSignedIn() && (isWarehouseOwner(warehouseId) || isAdmin());
+        allow create: if isVerified() && isValidId(warehouseId) && isValidId(memberUid) &&
+          isValidWarehouseMember(incoming()) &&
+          incoming().warehouseId == warehouseId &&
+          incoming().memberUid == memberUid &&
+          incoming().role == 'conferente' &&
+          incoming().joinedAt == request.time &&
+          request.auth.uid == memberUid &&
+          isValidActiveInviteForWarehouse(incoming().inviteCode, warehouseId);
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(warehouseId) && isValidId(memberUid) &&
+          (request.auth.uid == memberUid || isWarehouseOwner(warehouseId) || isAdmin());
+      }
+
       match /settings/{settingId} {
         allow get: if isSignedIn() && isValidId(warehouseId) && isValidId(settingId) &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          (existing().ownerId == request.auth.uid || isWarehouseMember(warehouseId));
         allow list: if isSignedIn() &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          (existing().ownerId == request.auth.uid || isWarehouseMember(warehouseId));
         allow create: if isVerified() && isValidId(warehouseId) && isValidId(settingId) &&
           isValidBrandingSetting(incoming()) &&
           incoming().ownerId == request.auth.uid &&
           incoming().updatedAt == request.time &&
-          isWarehouseOwner(warehouseId);
+          isWarehouseMember(warehouseId);
         allow update: if isVerified() && isValidId(warehouseId) && isValidId(settingId) &&
           isValidBrandingSetting(incoming()) &&
           incoming().ownerId == existing().ownerId &&
           incoming().updatedAt == request.time &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId) && (
+          isWarehouseMember(warehouseId) && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'companyName', 'unitCode', 'logoDataUrl', 'updatedAt'
             ])
           );
         allow delete: if isVerified() && isValidId(warehouseId) && isValidId(settingId) &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId);
+          (existing().ownerId == request.auth.uid || isWarehouseOwner(warehouseId) || isAdmin());
       }
 
       match /teamMembers/{memberId} {
         allow get: if isSignedIn() && isValidId(warehouseId) && isValidId(memberId) &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          (existing().ownerId == request.auth.uid || isWarehouseMember(warehouseId));
         allow list: if isSignedIn() &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          (existing().ownerId == request.auth.uid || isWarehouseMember(warehouseId));
         allow create: if isVerified() && isValidId(warehouseId) && isValidId(memberId) &&
           isValidTeamMember(incoming()) &&
           incoming().ownerId == request.auth.uid &&
           incoming().id == memberId &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          isWarehouseOwner(warehouseId);
+          isWarehouseMember(warehouseId);
         allow update: if isVerified() && isValidId(warehouseId) && isValidId(memberId) &&
           isValidTeamMember(incoming()) &&
           incoming().ownerId == existing().ownerId &&
           incoming().id == existing().id &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId) && (
+          isWarehouseMember(warehouseId) && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'nome', 'email', 'funcao', 'unidade', 'ativo',
@@ -391,56 +479,52 @@ service cloud.firestore {
             ])
           );
         allow delete: if isVerified() && isValidId(warehouseId) && isValidId(memberId) &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId);
+          (existing().ownerId == request.auth.uid || isWarehouseOwner(warehouseId) || isAdmin());
       }
 
       match /catalogItems/{codigo} {
         allow get: if isSignedIn() && isValidId(warehouseId) && isValidId(codigo) &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          (existing().ownerId == request.auth.uid || isWarehouseMember(warehouseId));
         allow list: if isSignedIn() &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          (existing().ownerId == request.auth.uid || isWarehouseMember(warehouseId));
         allow create: if isVerified() && isValidId(warehouseId) && isValidId(codigo) &&
           isValidCatalogItem(incoming()) &&
           incoming().ownerId == request.auth.uid &&
           incoming().codigo == codigo &&
           incoming().updatedAt == request.time &&
-          isWarehouseOwner(warehouseId);
+          isWarehouseMember(warehouseId);
         allow update: if isVerified() && isValidId(warehouseId) && isValidId(codigo) &&
           isValidCatalogItem(incoming()) &&
           incoming().ownerId == existing().ownerId &&
           incoming().codigo == existing().codigo &&
           incoming().updatedAt == request.time &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId) && (
+          isWarehouseMember(warehouseId) && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'descricao', 'fatorSku', 'fatorPallet', 'lastro', 'updatedAt'
             ])
           );
         allow delete: if isVerified() && isValidId(warehouseId) && isValidId(codigo) &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId);
+          isWarehouseMember(warehouseId);
       }
 
       match /stockItems/{codigo} {
         allow get: if isSignedIn() && isValidId(warehouseId) && isValidId(codigo) &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          (existing().ownerId == request.auth.uid || isWarehouseMember(warehouseId));
         allow list: if isSignedIn() &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          (existing().ownerId == request.auth.uid || isWarehouseMember(warehouseId));
         allow create: if isVerified() && isValidId(warehouseId) && isValidId(codigo) &&
           isValidStockItem(incoming()) &&
           incoming().ownerId == request.auth.uid &&
           incoming().codigo == codigo &&
           incoming().updatedAt == request.time &&
-          isWarehouseOwner(warehouseId);
+          isWarehouseMember(warehouseId);
         allow update: if isVerified() && isValidId(warehouseId) && isValidId(codigo) &&
           isValidStockItem(incoming()) &&
           incoming().ownerId == existing().ownerId &&
           incoming().codigo == existing().codigo &&
           incoming().updatedAt == request.time &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId) && (
+          isWarehouseMember(warehouseId) && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'descricao', 'unidadeMedida', 'gradeEstoque', 'gradeCadastrada',
@@ -448,28 +532,26 @@ service cloud.firestore {
             ])
           );
         allow delete: if isVerified() && isValidId(warehouseId) && isValidId(codigo) &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId);
+          isWarehouseMember(warehouseId);
       }
 
       match /fiscalItems/{codigo} {
         allow get: if isSignedIn() && isValidId(warehouseId) && isValidId(codigo) &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          (existing().ownerId == request.auth.uid || isWarehouseMember(warehouseId));
         allow list: if isSignedIn() &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          (existing().ownerId == request.auth.uid || isWarehouseMember(warehouseId));
         allow create: if isVerified() && isValidId(warehouseId) && isValidId(codigo) &&
           isValidFiscalItem(incoming()) &&
           incoming().ownerId == request.auth.uid &&
           incoming().codigo == codigo &&
           incoming().updatedAt == request.time &&
-          isWarehouseOwner(warehouseId);
+          isWarehouseMember(warehouseId);
         allow update: if isVerified() && isValidId(warehouseId) && isValidId(codigo) &&
           isValidFiscalItem(incoming()) &&
           incoming().ownerId == existing().ownerId &&
           incoming().codigo == existing().codigo &&
           incoming().updatedAt == request.time &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId) && (
+          isWarehouseMember(warehouseId) && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'descricao', 'unidade', 'rawDisponivel', 'fiscalSkuFechado',
@@ -477,15 +559,14 @@ service cloud.firestore {
             ])
           );
         allow delete: if isVerified() && isValidId(warehouseId) && isValidId(codigo) &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId);
+          isWarehouseMember(warehouseId);
       }
 
       match /counts/{codigo} {
         allow get: if isSignedIn() && isValidId(warehouseId) && isValidId(codigo) &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          existing().warehouseId == warehouseId && isWarehouseMember(warehouseId);
         allow list: if isSignedIn() &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          existing().warehouseId == warehouseId && isWarehouseMember(warehouseId);
         allow create: if isVerified() && isValidId(warehouseId) && isValidId(codigo) &&
           isValidPhysicalCount(incoming()) &&
           incoming().ownerId == request.auth.uid &&
@@ -493,7 +574,7 @@ service cloud.firestore {
           incoming().codigo == codigo &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          isWarehouseOwner(warehouseId);
+          isWarehouseMember(warehouseId);
         allow update: if isVerified() && isValidId(warehouseId) && isValidId(codigo) &&
           isValidPhysicalCount(incoming()) &&
           incoming().ownerId == existing().ownerId &&
@@ -501,8 +582,7 @@ service cloud.firestore {
           incoming().codigo == existing().codigo &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId) &&
+          isWarehouseMember(warehouseId) &&
           (existing().status != 'fechado' || isAdmin()) && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -512,45 +592,42 @@ service cloud.firestore {
             ])
           );
         allow delete: if isVerified() && isValidId(warehouseId) && isValidId(codigo) &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId);
+          isWarehouseMember(warehouseId);
       }
 
       match /snapshots/{snapshotId} {
         allow get: if isSignedIn() && isValidId(warehouseId) && isValidId(snapshotId) &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          existing().warehouseId == warehouseId && isWarehouseMember(warehouseId);
         allow list: if isSignedIn() &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          existing().warehouseId == warehouseId && isWarehouseMember(warehouseId);
         allow create: if isVerified() && isValidId(warehouseId) && isValidId(snapshotId) &&
           isValidDatasetSnapshot(incoming()) &&
           incoming().ownerId == request.auth.uid &&
           incoming().warehouseId == warehouseId &&
           incoming().snapshotId == snapshotId &&
           incoming().updatedAt == request.time &&
-          isWarehouseOwner(warehouseId);
+          isWarehouseMember(warehouseId);
         allow update: if isVerified() && isValidId(warehouseId) && isValidId(snapshotId) &&
           isValidDatasetSnapshot(incoming()) &&
           incoming().ownerId == existing().ownerId &&
           incoming().warehouseId == existing().warehouseId &&
           incoming().snapshotId == existing().snapshotId &&
           incoming().updatedAt == request.time &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId) && (
+          isWarehouseMember(warehouseId) && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'fileName', 'updatedAtIso', 'itemCount', 'items', 'updatedAt'
             ])
           );
         allow delete: if isVerified() && isValidId(warehouseId) && isValidId(snapshotId) &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId);
+          isWarehouseMember(warehouseId);
       }
 
       match /cutHistory/{entryId} {
         allow get: if isSignedIn() && isValidId(warehouseId) && isValidId(entryId) &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          existing().warehouseId == warehouseId && isWarehouseMember(warehouseId);
         allow list: if isSignedIn() &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          existing().warehouseId == warehouseId && isWarehouseMember(warehouseId);
         allow create: if isVerified() && isValidId(warehouseId) && isValidId(entryId) &&
           isValidCutHistoryEntry(incoming()) &&
           incoming().ownerId == request.auth.uid &&
@@ -558,7 +635,7 @@ service cloud.firestore {
           incoming().id == entryId &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          isWarehouseOwner(warehouseId);
+          isWarehouseMember(warehouseId);
         allow update: if isVerified() && isValidId(warehouseId) && isValidId(entryId) &&
           isValidCutHistoryEntry(incoming()) &&
           incoming().ownerId == existing().ownerId &&
@@ -566,8 +643,7 @@ service cloud.firestore {
           incoming().id == existing().id &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId) && (
+          isWarehouseMember(warehouseId) && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'descricao', 'saidaExigida', 'totalSkusFisico', 'qtdCortar',
@@ -576,27 +652,25 @@ service cloud.firestore {
             ])
           );
         allow delete: if isVerified() && isValidId(warehouseId) && isValidId(entryId) &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId);
+          isWarehouseMember(warehouseId);
       }
 
       match /closingHistory/{closingId} {
         allow get: if isSignedIn() && isValidId(warehouseId) && isValidId(closingId) &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          existing().warehouseId == warehouseId && isWarehouseMember(warehouseId);
         allow list: if isSignedIn() &&
-          (existing().ownerId == request.auth.uid || isAdmin());
+          existing().warehouseId == warehouseId && isWarehouseMember(warehouseId);
         allow create: if isVerified() && isValidId(warehouseId) && isValidId(closingId) &&
           isValidDailyClosingRecord(incoming()) &&
           incoming().ownerId == request.auth.uid &&
           incoming().warehouseId == warehouseId &&
           incoming().id == closingId &&
           incoming().createdAt == request.time &&
-          isWarehouseOwner(warehouseId);
+          isWarehouseMember(warehouseId);
         allow update: if isAdmin() && isValidId(warehouseId) && isValidId(closingId) &&
           isValidDailyClosingRecord(incoming());
         allow delete: if isVerified() && isValidId(warehouseId) && isValidId(closingId) &&
-          (existing().ownerId == request.auth.uid || isAdmin()) &&
-          isWarehouseOwner(warehouseId);
+          isWarehouseMember(warehouseId);
       }
     }
   }

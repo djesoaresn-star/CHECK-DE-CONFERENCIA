@@ -2,9 +2,12 @@ import type { User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit,
   onSnapshot,
   query,
@@ -26,6 +29,8 @@ import type {
   PhysicalCount,
   StockItem,
   TeamMember,
+  WarehouseInvite,
+  WarehouseMember,
   WarehouseMeta,
 } from '../types/warehouse';
 
@@ -46,9 +51,31 @@ export function getLocalDateKey(iso?: string): string {
   return `${y}-${m}-${day}`;
 }
 
+function mapWarehouseMeta(data: Record<string, unknown>): WarehouseMeta {
+  return {
+    id: String(data.id || ''),
+    ownerId: String(data.ownerId || ''),
+    name: String(data.name || 'Armazém Ambev Principal'),
+    stockFileName: typeof data.stockFileName === 'string' ? data.stockFileName : undefined,
+    cadastroFileName:
+      typeof data.cadastroFileName === 'string' ? data.cadastroFileName : undefined,
+    fiscalFileName: typeof data.fiscalFileName === 'string' ? data.fiscalFileName : undefined,
+    stockUpdatedAt: typeof data.stockUpdatedAt === 'string' ? data.stockUpdatedAt : undefined,
+    cadastroUpdatedAt:
+      typeof data.cadastroUpdatedAt === 'string' ? data.cadastroUpdatedAt : undefined,
+    fiscalUpdatedAt: typeof data.fiscalUpdatedAt === 'string' ? data.fiscalUpdatedAt : undefined,
+    maxSkuThreshold: typeof data.maxSkuThreshold === 'number' ? data.maxSkuThreshold : 10,
+    onlyWithSaida: typeof data.onlyWithSaida === 'boolean' ? data.onlyWithSaida : true,
+    stockCount: typeof data.stockCount === 'number' ? data.stockCount : 0,
+    cadastroCount: typeof data.cadastroCount === 'number' ? data.cadastroCount : 0,
+    fiscalCount: typeof data.fiscalCount === 'number' ? data.fiscalCount : 0,
+  };
+}
+
 export async function ensureUserAndWarehouse(user: User): Promise<WarehouseMeta> {
   const uid = user.uid;
   const userPath = `users/${uid}`;
+  let activeWarehouseId: string | undefined;
 
   try {
     const userRef = doc(db, 'users', uid);
@@ -62,9 +89,34 @@ export async function ensureUserAndWarehouse(user: User): Promise<WarehouseMeta>
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+    } else {
+      const uData = userSnap.data();
+      if (typeof uData.activeWarehouseId === 'string' && uData.activeWarehouseId.trim()) {
+        activeWarehouseId = uData.activeWarehouseId.trim();
+      }
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, userPath);
+  }
+
+  // If this user joined a shared warehouse via pairing code, open it directly
+  if (activeWarehouseId) {
+    try {
+      const sharedSnap = await getDoc(doc(db, 'warehouses', activeWarehouseId));
+      if (sharedSnap.exists()) {
+        return mapWarehouseMeta(sharedSnap.data());
+      }
+    } catch {
+      // Membership revoked or warehouse deleted; fall back cleanly to own warehouse
+      try {
+        await updateDoc(doc(db, 'users', uid), {
+          activeWarehouseId: deleteField(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
   }
 
   const whQueryPath = 'warehouses';
@@ -72,23 +124,7 @@ export async function ensureUserAndWarehouse(user: User): Promise<WarehouseMeta>
     const q = query(collection(db, 'warehouses'), where('ownerId', '==', uid), limit(1));
     const snap = await getDocs(q);
     if (!snap.empty) {
-      const data = snap.docs[0].data();
-      return {
-        id: data.id,
-        ownerId: data.ownerId,
-        name: data.name,
-        stockFileName: data.stockFileName,
-        cadastroFileName: data.cadastroFileName,
-        fiscalFileName: data.fiscalFileName,
-        stockUpdatedAt: data.stockUpdatedAt,
-        cadastroUpdatedAt: data.cadastroUpdatedAt,
-        fiscalUpdatedAt: data.fiscalUpdatedAt,
-        maxSkuThreshold: data.maxSkuThreshold ?? 10,
-        onlyWithSaida: data.onlyWithSaida ?? true,
-        stockCount: data.stockCount ?? 0,
-        cadastroCount: data.cadastroCount ?? 0,
-        fiscalCount: data.fiscalCount ?? 0,
-      };
+      return mapWarehouseMeta(snap.docs[0].data());
     }
 
     const whId = `wh_${uid}`;
@@ -112,6 +148,301 @@ export async function ensureUserAndWarehouse(user: User): Promise<WarehouseMeta>
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, whQueryPath);
   }
+}
+
+const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function createRandomInviteCode(length = 8): string {
+  const bytes = new Uint8Array(length);
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let code = '';
+  for (let i = 0; i < length; i++) {
+    code += INVITE_ALPHABET[bytes[i] % INVITE_ALPHABET.length];
+  }
+  return code;
+}
+
+export async function generateWarehouseInvite(
+  warehouseId: string,
+  warehouseName: string,
+  ownerId: string
+): Promise<WarehouseInvite> {
+  const code = createRandomInviteCode(8);
+  const path = `warehouseInvites/${code}`;
+  try {
+    await setDoc(doc(db, 'warehouseInvites', code), {
+      code,
+      warehouseId,
+      warehouseName: (warehouseName || 'Armazém').slice(0, 120),
+      ownerId,
+      active: true,
+      createdAt: serverTimestamp(),
+    });
+    return {
+      code,
+      warehouseId,
+      warehouseName: (warehouseName || 'Armazém').slice(0, 120),
+      ownerId,
+      active: true,
+      createdAtIso: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function revokeWarehouseInvite(code: string): Promise<void> {
+  const normalized = code.trim().toUpperCase();
+  const path = `warehouseInvites/${normalized}`;
+  try {
+    await updateDoc(doc(db, 'warehouseInvites', normalized), {
+      active: false,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeWarehouseInvites(
+  ownerId: string,
+  onData: (invites: WarehouseInvite[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'warehouseInvites'), where('ownerId', '==', ownerId), limit(20));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: WarehouseInvite[] = snapshot.docs
+        .map((d) => {
+          const x = d.data();
+          return {
+            code: String(x.code || d.id),
+            warehouseId: String(x.warehouseId || ''),
+            warehouseName: String(x.warehouseName || ''),
+            ownerId: String(x.ownerId || ''),
+            active: Boolean(x.active),
+            createdAtIso: x.createdAt?.toDate ? x.createdAt.toDate().toISOString() : undefined,
+          };
+        })
+        .filter((i) => i.active);
+      onData(list);
+    },
+    (error) => {
+      console.error('Erro ao listar códigos de conexão:', error);
+    }
+  );
+}
+
+export function subscribeWarehouseMembers(
+  warehouseId: string,
+  onData: (members: WarehouseMember[]) => void
+): Unsubscribe {
+  const path = `warehouses/${warehouseId}/members`;
+  const q = query(collection(db, path), limit(100));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: WarehouseMember[] = snapshot.docs.map((d) => {
+        const x = d.data();
+        return {
+          warehouseId: String(x.warehouseId || warehouseId),
+          memberUid: String(x.memberUid || d.id),
+          email: String(x.email || ''),
+          displayName: String(x.displayName || 'Conferente'),
+          role: x.role === 'supervisor' ? 'supervisor' : 'conferente',
+          inviteCode: String(x.inviteCode || ''),
+          joinedAtIso: x.joinedAt?.toDate ? x.joinedAt.toDate().toISOString() : undefined,
+        };
+      });
+      onData(list);
+    },
+    (error) => {
+      console.error('Erro ao listar dispositivos conectados:', error);
+    }
+  );
+}
+
+export async function removeWarehouseMember(
+  warehouseId: string,
+  memberUid: string
+): Promise<void> {
+  const path = `warehouses/${warehouseId}/members/${memberUid}`;
+  try {
+    await deleteDoc(doc(db, `warehouses/${warehouseId}/members`, memberUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function joinWarehouseByInvite(
+  user: User,
+  rawCode: string
+): Promise<WarehouseMeta> {
+  const code = rawCode
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  if (code.length < 6 || code.length > 24) {
+    throw new Error('Código de conexão inválido. Informe o código gerado no computador principal.');
+  }
+
+  const invitePath = `warehouseInvites/${code}`;
+  let inviteData: Record<string, unknown>;
+  try {
+    const inviteSnap = await getDocFromServer(doc(db, 'warehouseInvites', code));
+    if (!inviteSnap.exists()) {
+      throw new Error('Código de conexão não encontrado. Confira se foi digitado corretamente.');
+    }
+    inviteData = inviteSnap.data();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Código de conexão')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.GET, invitePath);
+  }
+
+  if (!inviteData.active) {
+    throw new Error('Este código de conexão foi desativado pelo supervisor. Gere um novo código.');
+  }
+
+  const targetWarehouseId = String(inviteData.warehouseId || '');
+  if (!targetWarehouseId) {
+    throw new Error('Código de conexão sem armazém associado.');
+  }
+
+  // If the warehouse owner scans their own link, simply open their warehouse without creating a redundant member doc
+  if (String(inviteData.ownerId || '') === user.uid) {
+    const whSnap = await getDocFromServer(doc(db, 'warehouses', targetWarehouseId));
+    if (!whSnap.exists()) {
+      throw new Error('Armazém de destino não encontrado.');
+    }
+    return mapWarehouseMeta(whSnap.data());
+  }
+
+  const memberPath = `warehouses/${targetWarehouseId}/members/${user.uid}`;
+  try {
+    const memberRef = doc(db, `warehouses/${targetWarehouseId}/members`, user.uid);
+    const existingMember = await getDoc(memberRef);
+    if (!existingMember.exists()) {
+      await setDoc(memberRef, {
+        warehouseId: targetWarehouseId,
+        memberUid: user.uid,
+        email: (user.email || '').slice(0, 254),
+        displayName: (user.displayName || user.email || 'Conferente').slice(0, 120),
+        role: 'conferente',
+        inviteCode: code,
+        joinedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, memberPath);
+  }
+
+  const userPath = `users/${user.uid}`;
+  try {
+    await updateDoc(doc(db, 'users', user.uid), {
+      activeWarehouseId: targetWarehouseId,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+
+  const whSnap = await getDocFromServer(doc(db, 'warehouses', targetWarehouseId));
+  if (!whSnap.exists()) {
+    throw new Error('Armazém de destino não encontrado.');
+  }
+  return mapWarehouseMeta(whSnap.data());
+}
+
+export async function leaveSharedWarehouse(user: User): Promise<void> {
+  const userPath = `users/${user.uid}`;
+  try {
+    await updateDoc(doc(db, 'users', user.uid), {
+      activeWarehouseId: deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+}
+
+export async function refreshWarehouseFromServer(warehouseId: string): Promise<{
+  meta?: WarehouseMeta;
+  catalog?: CatalogItem[];
+  stock?: StockItem[];
+  fiscal?: FiscalItem[];
+  counts?: Record<string, PhysicalCount>;
+}> {
+  const [whSnap, snapDocs, countDocs] = await Promise.all([
+    getDocFromServer(doc(db, 'warehouses', warehouseId)),
+    getDocsFromServer(
+      query(
+        collection(db, `warehouses/${warehouseId}/snapshots`),
+        where('warehouseId', '==', warehouseId),
+        limit(5)
+      )
+    ),
+    getDocsFromServer(
+      query(
+        collection(db, `warehouses/${warehouseId}/counts`),
+        where('warehouseId', '==', warehouseId),
+        limit(500)
+      )
+    ),
+  ]);
+
+  const result: {
+    meta?: WarehouseMeta;
+    catalog?: CatalogItem[];
+    stock?: StockItem[];
+    fiscal?: FiscalItem[];
+    counts?: Record<string, PhysicalCount>;
+  } = {};
+
+  if (whSnap.exists()) {
+    result.meta = mapWarehouseMeta(whSnap.data());
+  }
+  snapDocs.docs.forEach((docSnap) => {
+    const d = docSnap.data();
+    if (d.snapshotId === 'catalog') {
+      result.catalog = Array.isArray(d.items) ? (d.items as CatalogItem[]) : [];
+    } else if (d.snapshotId === 'stock') {
+      result.stock = Array.isArray(d.items) ? (d.items as StockItem[]) : [];
+    } else if (d.snapshotId === 'fiscal') {
+      result.fiscal = Array.isArray(d.items) ? (d.items as FiscalItem[]) : [];
+    }
+  });
+
+  const countsMap: Record<string, PhysicalCount> = {};
+  countDocs.docs.forEach((docSnap) => {
+    const d = docSnap.data();
+    countsMap[d.codigo] = {
+      codigo: d.codigo,
+      descricao: d.descricao,
+      pallets: d.pallets,
+      lastros: d.lastros,
+      caixas: d.caixas,
+      totalSkusFisico: d.totalSkusFisico,
+      saldoSistema: d.saldoSistema,
+      divergencia: d.divergencia,
+      qtdCortar: d.qtdCortar,
+      status: d.status as CountStatus,
+      motivo: d.motivo,
+      conferenteNome: d.conferenteNome,
+      cortadorNome: typeof d.cortadorNome === 'string' ? d.cortadorNome : undefined,
+      fechadoAtIso: typeof d.fechadoAtIso === 'string' ? d.fechadoAtIso : undefined,
+      updatedAtIso: d.updatedAt?.toDate ? d.updatedAt.toDate().toISOString() : undefined,
+    };
+  });
+  result.counts = countsMap;
+
+  return result;
 }
 
 export async function updateWarehouseSettings(
@@ -192,16 +523,45 @@ async function writeSnapshotDoc(
   const path = `warehouses/${warehouseId}/snapshots/${snapshotId}`;
   const ref = doc(db, `warehouses/${warehouseId}/snapshots`, snapshotId);
   const boundedItems = items.slice(0, 3000);
+
+  // Guard against Firestore's 1 MiB document size ceiling so uploads never fail silently
+  const approxBytes = new TextEncoder().encode(JSON.stringify(boundedItems)).length;
+  if (approxBytes > 940000) {
+    const kb = Math.round(approxBytes / 1024);
+    throw new Error(
+      `O arquivo "${fileName}" (${kb} KB) excede o limite de sincronização em nuvem (940 KB por relatório). Filtre colunas ou reduza o número de linhas e tente novamente.`
+    );
+  }
+
+  const updatePayload = {
+    fileName: fileName.slice(0, 200),
+    updatedAtIso: updatedAtIso.slice(0, 64),
+    itemCount: boundedItems.length,
+    items: boundedItems,
+    updatedAt: serverTimestamp(),
+  };
+
   try {
+    // Attempt updateDoc first so shared warehouse members preserve the immutable ownerId
+    try {
+      await updateDoc(ref, updatePayload);
+      return;
+    } catch (updateErr) {
+      const msg = updateErr instanceof Error ? updateErr.message : '';
+      const code =
+        typeof updateErr === 'object' && updateErr !== null && 'code' in updateErr
+          ? String((updateErr as { code?: unknown }).code)
+          : '';
+      if (code !== 'not-found' && !msg.includes('No document to update')) {
+        throw updateErr;
+      }
+    }
+
     await setDoc(ref, {
       ownerId: uid,
       warehouseId,
       snapshotId,
-      fileName: fileName.slice(0, 200),
-      updatedAtIso: updatedAtIso.slice(0, 64),
-      itemCount: boundedItems.length,
-      items: boundedItems,
-      updatedAt: serverTimestamp(),
+      ...updatePayload,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -269,7 +629,7 @@ export async function checkOrMigrateSnapshots(
   const snapPath = `warehouses/${warehouseId}/snapshots`;
   try {
     const existingSnaps = await getDocs(
-      query(collection(db, snapPath), where('ownerId', '==', uid), limit(5))
+      query(collection(db, snapPath), where('warehouseId', '==', warehouseId), limit(5))
     );
     const present = new Set<'catalog' | 'stock' | 'fiscal'>();
     existingSnaps.docs.forEach((d) => {
@@ -285,7 +645,7 @@ export async function checkOrMigrateSnapshots(
       const catDocs = await getDocs(
         query(
           collection(db, `warehouses/${warehouseId}/catalogItems`),
-          where('ownerId', '==', uid),
+          where('ownerId', '==', meta.ownerId || uid),
           limit(1500)
         )
       );
@@ -316,7 +676,7 @@ export async function checkOrMigrateSnapshots(
       const stockDocs = await getDocs(
         query(
           collection(db, `warehouses/${warehouseId}/stockItems`),
-          where('ownerId', '==', uid),
+          where('ownerId', '==', meta.ownerId || uid),
           limit(1500)
         )
       );
@@ -350,7 +710,7 @@ export async function checkOrMigrateSnapshots(
       const fiscalDocs = await getDocs(
         query(
           collection(db, `warehouses/${warehouseId}/fiscalItems`),
-          where('ownerId', '==', uid),
+          where('ownerId', '==', meta.ownerId || uid),
           limit(1500)
         )
       );
@@ -390,7 +750,8 @@ export async function checkOrMigrateSnapshots(
 
 export function subscribeWarehouseMeta(
   warehouseId: string,
-  onData: (meta: WarehouseMeta, metaState: { fromCache: boolean; hasPendingWrites: boolean }) => void
+  onData: (meta: WarehouseMeta, metaState: { fromCache: boolean; hasPendingWrites: boolean }) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const path = `warehouses/${warehouseId}`;
   return onSnapshot(
@@ -398,31 +759,16 @@ export function subscribeWarehouseMeta(
     { includeMetadataChanges: true },
     (docSnap) => {
       if (!docSnap.exists()) return;
-      const data = docSnap.data();
-      onData(
-        {
-          id: data.id,
-          ownerId: data.ownerId,
-          name: data.name,
-          stockFileName: data.stockFileName,
-          cadastroFileName: data.cadastroFileName,
-          fiscalFileName: data.fiscalFileName,
-          stockUpdatedAt: data.stockUpdatedAt,
-          cadastroUpdatedAt: data.cadastroUpdatedAt,
-          fiscalUpdatedAt: data.fiscalUpdatedAt,
-          maxSkuThreshold: data.maxSkuThreshold ?? 10,
-          onlyWithSaida: data.onlyWithSaida ?? true,
-          stockCount: data.stockCount ?? 0,
-          cadastroCount: data.cadastroCount ?? 0,
-          fiscalCount: data.fiscalCount ?? 0,
-        },
-        {
-          fromCache: docSnap.metadata.fromCache,
-          hasPendingWrites: docSnap.metadata.hasPendingWrites,
-        }
-      );
+      onData(mapWarehouseMeta(docSnap.data()), {
+        fromCache: docSnap.metadata.fromCache,
+        hasPendingWrites: docSnap.metadata.hasPendingWrites,
+      });
     },
     (error) => {
+      if (onError) {
+        onError(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
       handleFirestoreError(error, OperationType.GET, path);
     }
   );
@@ -430,11 +776,11 @@ export function subscribeWarehouseMeta(
 
 export function subscribeDatasetSnapshots(
   warehouseId: string,
-  uid: string,
-  onData: (payload: SnapshotSyncPayload) => void
+  onData: (payload: SnapshotSyncPayload) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const path = `warehouses/${warehouseId}/snapshots`;
-  const q = query(collection(db, path), where('ownerId', '==', uid), limit(5));
+  const q = query(collection(db, path), where('warehouseId', '==', warehouseId), limit(5));
 
   return onSnapshot(
     q,
@@ -476,6 +822,10 @@ export function subscribeDatasetSnapshots(
       onData(payload);
     },
     (error) => {
+      if (onError) {
+        onError(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
       handleFirestoreError(error, OperationType.LIST, path);
     }
   );
@@ -483,11 +833,11 @@ export function subscribeDatasetSnapshots(
 
 export function subscribeBrandingSetting(
   warehouseId: string,
-  uid: string,
-  onData: (branding: BrandingSetting | null) => void
+  onData: (branding: BrandingSetting | null) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const path = `warehouses/${warehouseId}/settings`;
-  const q = query(collection(db, path), where('ownerId', '==', uid), limit(5));
+  const q = query(collection(db, path), limit(5));
 
   return onSnapshot(
     q,
@@ -505,6 +855,10 @@ export function subscribeBrandingSetting(
       });
     },
     (error) => {
+      if (onError) {
+        onError(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
       handleFirestoreError(error, OperationType.LIST, path);
     }
   );
@@ -512,11 +866,11 @@ export function subscribeBrandingSetting(
 
 export function subscribeTeamMembers(
   warehouseId: string,
-  uid: string,
-  onData: (members: TeamMember[]) => void
+  onData: (members: TeamMember[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const path = `warehouses/${warehouseId}/teamMembers`;
-  const q = query(collection(db, path), where('ownerId', '==', uid), limit(200));
+  const q = query(collection(db, path), limit(200));
 
   return onSnapshot(
     q,
@@ -538,6 +892,10 @@ export function subscribeTeamMembers(
       onData(members);
     },
     (error) => {
+      if (onError) {
+        onError(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
       handleFirestoreError(error, OperationType.LIST, path);
     }
   );
@@ -545,11 +903,11 @@ export function subscribeTeamMembers(
 
 export function subscribePhysicalCounts(
   warehouseId: string,
-  uid: string,
-  onData: (counts: Record<string, PhysicalCount>, hasPendingWrites: boolean) => void
+  onData: (counts: Record<string, PhysicalCount>, hasPendingWrites: boolean) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const path = `warehouses/${warehouseId}/counts`;
-  const q = query(collection(db, path), where('ownerId', '==', uid), limit(500));
+  const q = query(collection(db, path), where('warehouseId', '==', warehouseId), limit(500));
 
   return onSnapshot(
     q,
@@ -579,6 +937,10 @@ export function subscribePhysicalCounts(
       onData(map, snapshot.metadata.hasPendingWrites);
     },
     (error) => {
+      if (onError) {
+        onError(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
       handleFirestoreError(error, OperationType.LIST, path);
     }
   );
@@ -586,11 +948,11 @@ export function subscribePhysicalCounts(
 
 export function subscribeCutHistory(
   warehouseId: string,
-  uid: string,
-  onData: (entries: CutHistoryEntry[]) => void
+  onData: (entries: CutHistoryEntry[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const path = `warehouses/${warehouseId}/cutHistory`;
-  const q = query(collection(db, path), where('ownerId', '==', uid), limit(300));
+  const q = query(collection(db, path), where('warehouseId', '==', warehouseId), limit(300));
 
   return onSnapshot(
     q,
@@ -618,6 +980,10 @@ export function subscribeCutHistory(
       onData(list);
     },
     (error) => {
+      if (onError) {
+        onError(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
       handleFirestoreError(error, OperationType.LIST, path);
     }
   );
@@ -625,11 +991,11 @@ export function subscribeCutHistory(
 
 export function subscribeClosingHistory(
   warehouseId: string,
-  uid: string,
-  onData: (records: DailyClosingRecord[]) => void
+  onData: (records: DailyClosingRecord[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const path = `warehouses/${warehouseId}/closingHistory`;
-  const q = query(collection(db, path), where('ownerId', '==', uid), limit(400));
+  const q = query(collection(db, path), where('warehouseId', '==', warehouseId), limit(400));
 
   return onSnapshot(
     q,
@@ -654,6 +1020,10 @@ export function subscribeClosingHistory(
       onData(list);
     },
     (error) => {
+      if (onError) {
+        onError(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
       handleFirestoreError(error, OperationType.LIST, path);
     }
   );

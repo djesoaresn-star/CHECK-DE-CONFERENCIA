@@ -50,7 +50,13 @@ import {
   deletePhysicalCount,
   deleteTeamMember,
   ensureUserAndWarehouse,
+  generateWarehouseInvite,
   getLocalDateKey,
+  joinWarehouseByInvite,
+  leaveSharedWarehouse,
+  refreshWarehouseFromServer,
+  removeWarehouseMember,
+  revokeWarehouseInvite,
   saveBrandingSetting,
   saveCatalogDataset,
   saveFiscalDataset,
@@ -61,6 +67,8 @@ import {
   subscribeDatasetSnapshots,
   subscribePhysicalCounts,
   subscribeTeamMembers,
+  subscribeWarehouseInvites,
+  subscribeWarehouseMembers,
   subscribeWarehouseMeta,
   updateWarehouseSettings,
   upsertCutHistoryEntry,
@@ -81,6 +89,8 @@ import type {
   PhysicalCount,
   StockItem,
   TeamMember,
+  WarehouseInvite,
+  WarehouseMember,
   WarehouseMeta,
 } from './types/warehouse';
 import { exportDailyCheckPdf } from './utils/pdfReport';
@@ -108,6 +118,41 @@ const BRANDING_CACHE_KEY = 'gradecheck_branding_v1';
 const TEAM_CACHE_KEY = 'gradecheck_team_v1';
 const THEME_CACHE_KEY = 'gradecheck_theme_v1';
 const WORKSPACE_MIRROR_KEY = 'gradecheck_workspace_mirror_v1';
+const PENDING_INVITE_STORAGE_KEY = 'gradecheck_pending_invite_v1';
+
+function normalizeInviteCode(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return cleaned.length >= 6 && cleaned.length <= 24 ? cleaned : null;
+}
+
+function readPendingInviteFromUrlOrStorage(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromUrl = normalizeInviteCode(params.get('convite'));
+    if (fromUrl) {
+      localStorage.setItem(PENDING_INVITE_STORAGE_KEY, fromUrl);
+      params.delete('convite');
+      const nextSearch = params.toString();
+      const nextUrl =
+        window.location.pathname + (nextSearch ? `?${nextSearch}` : '') + window.location.hash;
+      window.history.replaceState({}, '', nextUrl);
+      return fromUrl;
+    }
+    return normalizeInviteCode(localStorage.getItem(PENDING_INVITE_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function clearPendingInviteStorage(): void {
+  try {
+    localStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
 const OPERATOR_SESSION_KEY = 'gradecheck_operator_session_v1';
 
 // Non-secret pre-registered operator profiles (passwords are NEVER hardcoded in source)
@@ -292,6 +337,13 @@ function WarehouseApp() {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [hasPendingSync, setHasPendingSync] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncVersion, setSyncVersion] = useState(0);
+  const [activeInvites, setActiveInvites] = useState<WarehouseInvite[]>([]);
+  const [connectedMembers, setConnectedMembers] = useState<WarehouseMember[]>([]);
+  const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(
+    readPendingInviteFromUrlOrStorage
+  );
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
@@ -393,21 +445,62 @@ function WarehouseApp() {
 
   // Real-time multi-device Firestore subscriptions + one-time legacy migration/seeding
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !user) {
+      setActiveInvites([]);
+      setConnectedMembers([]);
+      return;
+    }
     let active = true;
     const unsubs: Array<() => void> = [];
 
+    const handleStreamError = (err: Error) => {
+      if (!active) return;
+      const msg = err.message || '';
+      if (msg.includes('permission-denied') || msg.includes('PERMISSION_DENIED')) {
+        setSyncError('Permissão negada ao sincronizar com a nuvem. Verifique se a conta está conectada ao armazém correto.');
+      } else if (msg.includes('Quota exceeded')) {
+        setSyncError('Cota diária gratuita do Firestore atingida. Ela será reiniciada à meia-noite (Horário do Pacífico).');
+      } else {
+        setSyncError(msg || 'Erro de conexão com o banco em tempo real.');
+      }
+    };
+
     async function initRealtimeWorkspace(currentUser: User) {
       setLoadingData(true);
+      setSyncError(null);
       try {
-        const whMeta = await ensureUserAndWarehouse(currentUser);
+        let whMeta = await ensureUserAndWarehouse(currentUser);
         if (!active) return;
-        setMeta(whMeta);
 
-        // Hydrate immediately from local mirror while Firestore stream connects so zero flicker or data gap occurs
+        // If device opened a ?convite= link/QR code, auto-connect this Google account immediately
+        const storedInvite = readPendingInviteFromUrlOrStorage();
+        if (storedInvite) {
+          clearPendingInviteStorage();
+          setPendingInviteCode(null);
+          try {
+            whMeta = await joinWarehouseByInvite(currentUser, storedInvite);
+          } catch (joinErr) {
+            if (active) {
+              setSyncError(
+                joinErr instanceof Error
+                  ? joinErr.message
+                  : 'Não foi possível conectar usando o link de convite.'
+              );
+            }
+          }
+          if (!active) return;
+        }
+
+        setMeta(whMeta);
+        const isOwner = whMeta.ownerId === currentUser.uid;
+
+        // Hydrate immediately from local mirror only when opening own warehouse
+        // (avoids flashing stale local data when connecting to a shared supervisor warehouse)
         const localMirror = readWorkspaceMirror();
         if (
+          isOwner &&
           localMirror &&
+          localMirror.meta.id === whMeta.id &&
           (localMirror.stockItems.length > 0 ||
             localMirror.catalogItems.length > 0 ||
             localMirror.fiscalItems.length > 0 ||
@@ -429,8 +522,8 @@ function WarehouseApp() {
         );
         if (!active) return;
 
-        // If brand new warehouse with zero snapshots anywhere, seed either local mirror (if user imported before login) or bundled Ambev files (3 writes total)
-        if (presentSnapshots.size === 0) {
+        // Only the warehouse owner seeds an empty brand-new warehouse (never overwrite a joined shared warehouse!)
+        if (isOwner && presentSnapshots.size === 0) {
           const nowIso = new Date().toISOString();
           if (
             localMirror &&
@@ -504,76 +597,119 @@ function WarehouseApp() {
 
         // 1. Live Warehouse Metadata
         unsubs.push(
-          subscribeWarehouseMeta(whMeta.id, (nextMeta, metaFlags) => {
-            if (!active) return;
-            setMeta(nextMeta);
-            if (metaFlags.hasPendingWrites) setHasPendingSync(true);
-          })
+          subscribeWarehouseMeta(
+            whMeta.id,
+            (nextMeta, metaFlags) => {
+              if (!active) return;
+              setMeta(nextMeta);
+              setSyncError(null);
+              if (metaFlags.hasPendingWrites) setHasPendingSync(true);
+            },
+            handleStreamError
+          )
         );
 
-        // 2. Live Dataset Snapshots (3 compact docs max -> instant sync across devices)
+        // 2. Live Dataset Snapshots (3 compact docs max -> instant sync across PC & mobile)
         unsubs.push(
-          subscribeDatasetSnapshots(whMeta.id, currentUser.uid, (payload) => {
-            if (!active) return;
-            if (payload.catalog) setCatalogItems(payload.catalog.items);
-            if (payload.stock) setStockItems(payload.stock.items);
-            if (payload.fiscal) setFiscalItems(payload.fiscal.items);
-            setHasPendingSync(payload.hasPendingWrites);
-          })
+          subscribeDatasetSnapshots(
+            whMeta.id,
+            (payload) => {
+              if (!active) return;
+              if (payload.catalog) setCatalogItems(payload.catalog.items);
+              if (payload.stock) setStockItems(payload.stock.items);
+              if (payload.fiscal) setFiscalItems(payload.fiscal.items);
+              setHasPendingSync(payload.hasPendingWrites);
+              setSyncError(null);
+            },
+            handleStreamError
+          )
         );
 
         // 3. Live Branding (Logo + Company Name)
         unsubs.push(
-          subscribeBrandingSetting(whMeta.id, currentUser.uid, (nextBranding) => {
-            if (!active || !nextBranding) return;
-            hasExistingBrandingDocRef.current = true;
-            setBranding(nextBranding);
-            try {
-              localStorage.setItem(BRANDING_CACHE_KEY, JSON.stringify(nextBranding));
-            } catch {
-              // Ignore
-            }
-          })
+          subscribeBrandingSetting(
+            whMeta.id,
+            (nextBranding) => {
+              if (!active || !nextBranding) return;
+              hasExistingBrandingDocRef.current = true;
+              setBranding(nextBranding);
+              try {
+                localStorage.setItem(BRANDING_CACHE_KEY, JSON.stringify(nextBranding));
+              } catch {
+                // Ignore
+              }
+            },
+            handleStreamError
+          )
         );
 
         // 4. Live Team Members
         unsubs.push(
-          subscribeTeamMembers(whMeta.id, currentUser.uid, (members) => {
-            if (!active) return;
-            const mergedMembers = ensureSeededOperators(members);
-            setTeamMembers(mergedMembers);
-            try {
-              localStorage.setItem(TEAM_CACHE_KEY, JSON.stringify(mergedMembers));
-            } catch {
-              // Ignore
-            }
-          })
+          subscribeTeamMembers(
+            whMeta.id,
+            (members) => {
+              if (!active) return;
+              const mergedMembers = ensureSeededOperators(members);
+              setTeamMembers(mergedMembers);
+              try {
+                localStorage.setItem(TEAM_CACHE_KEY, JSON.stringify(mergedMembers));
+              } catch {
+                // Ignore
+              }
+            },
+            handleStreamError
+          )
         );
 
         // 5. Live Physical Counts
         unsubs.push(
-          subscribePhysicalCounts(whMeta.id, currentUser.uid, (nextCounts, pending) => {
-            if (!active) return;
-            setCountsMap(nextCounts);
-            setHasPendingSync(pending);
-          })
+          subscribePhysicalCounts(
+            whMeta.id,
+            (nextCounts, pending) => {
+              if (!active) return;
+              setCountsMap(nextCounts);
+              setHasPendingSync(pending);
+            },
+            handleStreamError
+          )
         );
 
         // 6. Live Cut History Report
         unsubs.push(
-          subscribeCutHistory(whMeta.id, currentUser.uid, (entries) => {
-            if (!active) return;
-            setCutHistory(entries);
-          })
+          subscribeCutHistory(
+            whMeta.id,
+            (entries) => {
+              if (!active) return;
+              setCutHistory(entries);
+            },
+            handleStreamError
+          )
         );
 
         // 7. Live Daily Closings & Grade Accuracy History
         unsubs.push(
-          subscribeClosingHistory(whMeta.id, currentUser.uid, (records) => {
-            if (!active) return;
-            setClosingHistory(records);
-          })
+          subscribeClosingHistory(
+            whMeta.id,
+            (records) => {
+              if (!active) return;
+              setClosingHistory(records);
+            },
+            handleStreamError
+          )
         );
+
+        // 8. Owner-only Pairing Codes & Connected Devices
+        if (isOwner) {
+          unsubs.push(subscribeWarehouseInvites(currentUser.uid, setActiveInvites));
+          unsubs.push(subscribeWarehouseMembers(whMeta.id, setConnectedMembers));
+        } else {
+          setActiveInvites([]);
+          setConnectedMembers([]);
+        }
+      } catch (err) {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        setSyncError(msg || 'Falha ao conectar com o banco em tempo real.');
       } finally {
         if (active) setLoadingData(false);
       }
@@ -584,7 +720,7 @@ function WarehouseApp() {
       active = false;
       unsubs.forEach((fn) => fn());
     };
-  }, [authReady, user]);
+  }, [authReady, user, syncVersion]);
 
   async function enterDemoMode() {
     setLoadingData(true);
@@ -1051,6 +1187,63 @@ function WarehouseApp() {
     }
   }
 
+  async function handleGenerateInvite(): Promise<WarehouseInvite> {
+    if (!user) {
+      throw new Error('Conecte-se com Google antes de gerar um código para o celular.');
+    }
+    return generateWarehouseInvite(meta.id, meta.name, user.uid);
+  }
+
+  async function handleRevokeInvite(code: string) {
+    if (!user) return;
+    await revokeWarehouseInvite(code);
+  }
+
+  async function handleRemoveMember(memberUid: string) {
+    if (!user) return;
+    await removeWarehouseMember(meta.id, memberUid);
+  }
+
+  async function handleJoinByInvite(code: string) {
+    if (!user) {
+      throw new Error('Conecte-se com Google antes de entrar em um armazém compartilhado.');
+    }
+    const joinedMeta = await joinWarehouseByInvite(user, code);
+    setCatalogItems([]);
+    setStockItems([]);
+    setFiscalItems([]);
+    setCountsMap({});
+    setCutHistory([]);
+    setClosingHistory([]);
+    setMeta(joinedMeta);
+    setSyncVersion((v) => v + 1);
+  }
+
+  async function handleLeaveSharedWarehouse() {
+    if (!user) return;
+    await leaveSharedWarehouse(user);
+    setCatalogItems([]);
+    setStockItems([]);
+    setFiscalItems([]);
+    setCountsMap({});
+    setCutHistory([]);
+    setClosingHistory([]);
+    setSyncVersion((v) => v + 1);
+  }
+
+  async function handleForceRefresh() {
+    if (!user) {
+      throw new Error('Conecte-se com Google para buscar atualizações do servidor.');
+    }
+    const fresh = await refreshWarehouseFromServer(meta.id);
+    if (fresh.meta) setMeta(fresh.meta);
+    if (fresh.catalog) setCatalogItems(fresh.catalog);
+    if (fresh.stock) setStockItems(fresh.stock);
+    if (fresh.fiscal) setFiscalItems(fresh.fiscal);
+    if (fresh.counts) setCountsMap(fresh.counts);
+    setSyncError(null);
+  }
+
   async function syncCutHistoryForCount(count: PhysicalCount, recordedAtIso: string) {
     const dateKey = getLocalDateKey(recordedAtIso);
     const historyId = `${dateKey}_${count.codigo}`;
@@ -1452,7 +1645,7 @@ function WarehouseApp() {
         ...prev,
         ...bundle.meta,
         id: user ? prev.id : bundle.meta?.id || prev.id,
-        ownerId: user ? user.uid : bundle.meta?.ownerId || prev.ownerId,
+        ownerId: user ? prev.ownerId : bundle.meta?.ownerId || prev.ownerId,
       }));
 
       if (user) {
@@ -1560,6 +1753,14 @@ function WarehouseApp() {
               ? `Primeiro acesso de ${firstAccessMember.nome} (${firstAccessMember.loginUsuario}). Defina sua senha pessoal para entrar.`
               : 'Acesse com seu usuário e senha para iniciar a conferência física, controle de cortes e conciliação.'}
           </p>
+
+          {pendingInviteCode && (
+            <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700 text-xs text-emerald-900 dark:text-emerald-200 leading-relaxed">
+              <strong>Convite de armazém detectado ({pendingInviteCode}).</strong> Entre com{' '}
+              <strong>qualquer conta Google</strong> abaixo para sincronizar automaticamente em
+              tempo real com o computador principal (não precisa ser a mesma conta).
+            </div>
+          )}
 
           {authError && (
             <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-800 dark:text-red-300">
@@ -1701,8 +1902,9 @@ function WarehouseApp() {
                     {loginShowPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  Operador pré-cadastrado: <span className="font-mono-num font-semibold">G1088</span> (Gilson Rosa). No primeiro acesso, defina a senha.
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                  Operador pré-cadastrado: <span className="font-mono-num font-semibold">G1088</span> (Gilson Rosa).
+                  {' '}O login por usuário/senha funciona localmente; para sincronizar computador e celular em tempo real, use o botão Google abaixo.
                 </p>
               </div>
 
@@ -1732,11 +1934,20 @@ function WarehouseApp() {
             <button
               type="button"
               onClick={handleGoogleLogin}
-              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+              className={`w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-xl transition-colors ${
+                pendingInviteCode
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                  : 'bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
             >
-              <Cloud className="w-4 h-4 text-amber-500" />
-              Entrar com Google (Sincronizar Web e Celular)
+              <Cloud className={`w-4 h-4 ${pendingInviteCode ? 'text-white' : 'text-amber-500'}`} />
+              {pendingInviteCode
+                ? 'Entrar com Google e Conectar ao Armazém'
+                : 'Entrar com Google (Sincronizar Web e Celular)'}
             </button>
+            <p className="text-[11px] text-center text-slate-500 dark:text-slate-400 leading-relaxed">
+              Contas Google diferentes funcionam: basta ler o QR Code ou abrir o link gerado no computador uma única vez.
+            </p>
 
             <button
               type="button"
@@ -2160,6 +2371,61 @@ function WarehouseApp() {
 
         {/* Main Workspace */}
         <main className="flex-1 w-full max-w-[1320px] mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-5 pb-24 lg:pb-10">
+          {!user && !loadingData && (
+            <div
+              className={`mb-4 px-4 py-3 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${
+                pendingInviteCode
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700 text-emerald-950 dark:text-emerald-100'
+                  : 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100'
+              }`}
+            >
+              <span>
+                {pendingInviteCode ? (
+                  <>
+                    <strong>Convite do armazém detectado ({pendingInviteCode}):</strong> clique no
+                    botão ao lado e entre com <strong>qualquer conta Google</strong> para receber os
+                    relatórios em tempo real.
+                  </>
+                ) : (
+                  <>
+                    <strong>Modo Local ativo:</strong> relatórios importados aqui ficam somente
+                    neste aparelho e não aparecem no celular até conectar com Google (qualquer conta
+                    funciona).
+                  </>
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={handleGoogleLogin}
+                className={`min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 ${
+                  pendingInviteCode
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    : 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-amber-400'
+                }`}
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                {pendingInviteCode
+                  ? 'Conectar com Google Agora'
+                  : 'Ativar Tempo Real (Google)'}
+              </button>
+            </div>
+          )}
+
+          {user && syncError && !loadingData && (
+            <div className="mb-4 px-4 py-3 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-red-900 dark:text-red-200">
+              <span>
+                <strong>Aviso de sincronização:</strong> {syncError}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleForceRefresh().catch(() => {})}
+                className="min-h-[34px] px-3 py-1 bg-red-600 text-white font-semibold rounded-lg hover:bg-red-700 whitespace-nowrap shrink-0"
+              >
+                Tentar Novamente
+              </button>
+            </div>
+          )}
+
           {loadingData ? (
             <div className="space-y-4">
               <div className="h-8 w-64 bg-slate-200 dark:bg-slate-800 rounded" />
@@ -2194,7 +2460,7 @@ function WarehouseApp() {
                   selectedCodigo={selectedCodigo}
                   maxSkuThreshold={meta.maxSkuThreshold}
                   teamMembers={teamMembers}
-                  defaultConferenteName={user?.displayName || 'Conferente'}
+                  defaultConferenteName={localOperator?.nome || user?.displayName || 'Conferente'}
                   onGoToAvailability={() => setActiveTab('disponibilidade')}
                   onGoToDivergences={() => setActiveTab('divergencias')}
                   onSelectCodigo={(codigo) => setSelectedCodigo(codigo)}
@@ -2263,14 +2529,26 @@ function WarehouseApp() {
                   fiscalCount={fiscalItems.length}
                   isSaving={isSaving}
                   isFirebaseConnected={Boolean(user)}
+                  isWarehouseOwner={Boolean(user && meta.ownerId === user.uid)}
+                  currentUserEmail={user?.email || undefined}
                   isOnline={isOnline}
                   hasPendingSync={hasPendingSync}
+                  activeInvites={activeInvites}
+                  connectedMembers={connectedMembers}
+                  syncError={syncError}
                   onUploadCatalog={handleUploadCatalog}
                   onUploadStock={handleUploadStock}
                   onUploadFiscal={handleUploadFiscal}
                   onLoadSampleBundle={handleLoadSampleBundle}
                   onExportBackup={handleExportBackup}
                   onImportBackup={handleImportBackup}
+                  onGoogleLogin={handleGoogleLogin}
+                  onGenerateInvite={handleGenerateInvite}
+                  onRevokeInvite={handleRevokeInvite}
+                  onRemoveMember={handleRemoveMember}
+                  onJoinByInvite={handleJoinByInvite}
+                  onLeaveSharedWarehouse={handleLeaveSharedWarehouse}
+                  onForceRefresh={handleForceRefresh}
                 />
               )}
             </>

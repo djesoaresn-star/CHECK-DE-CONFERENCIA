@@ -26,6 +26,12 @@
           "type": "string",
           "enum": ["conferente", "supervisor"]
         },
+        "activeWarehouseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -686,6 +692,87 @@
         "stockFileName",
         "createdAt"
       ]
+    },
+    "WarehouseMember": {
+      "title": "WarehouseMember",
+      "description": "Authorized operator UID granted real-time read/write access to a shared warehouse",
+      "type": "object",
+      "properties": {
+        "warehouseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["conferente", "supervisor"]
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["warehouseId", "memberUid", "email", "displayName", "role", "inviteCode", "joinedAt"]
+    },
+    "WarehouseInvite": {
+      "title": "WarehouseInvite",
+      "description": "Short-lived pairing code allowing another signed-in device/account to join a shared warehouse in real time",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "warehouseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "warehouseName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["code", "warehouseId", "warehouseName", "ownerId", "active", "createdAt"]
     }
   },
   "firestore": {
@@ -693,9 +780,17 @@
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private operator profile isolated per authenticated user"
     },
+    "/warehouseInvites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/WarehouseInvite" },
+      "description": "Pairing codes for multi-device real-time warehouse connection (lookup by exact code only, never listable)"
+    },
     "/warehouses/{warehouseId}": {
       "schema": { "$ref": "#/entities/Warehouse" },
       "description": "Warehouse workspace configuration and uploaded report metadata"
+    },
+    "/warehouses/{warehouseId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/WarehouseMember" },
+      "description": "Authorized member UIDs sharing real-time access to this warehouse"
     },
     "/warehouses/{warehouseId}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/BrandingSetting" },

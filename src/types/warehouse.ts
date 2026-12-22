@@ -5,6 +5,26 @@ export interface UserProfile {
   displayName: string;
   email: string;
   role: 'conferente' | 'supervisor';
+  activeWarehouseId?: string;
+}
+
+export interface WarehouseInvite {
+  code: string;
+  warehouseId: string;
+  warehouseName: string;
+  ownerId: string;
+  active: boolean;
+  createdAtIso?: string;
+}
+
+export interface WarehouseMember {
+  warehouseId: string;
+  memberUid: string;
+  email: string;
+  displayName: string;
+  role: 'conferente' | 'supervisor';
+  inviteCode: string;
+  joinedAtIso?: string;
 }
 
 export interface WarehouseMeta {

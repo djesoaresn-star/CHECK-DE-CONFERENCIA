@@ -1,13 +1,21 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   AlertCircle,
   CheckCircle2,
   Clock,
   Cloud,
+  Copy,
   Download,
   FileSpreadsheet,
   HardDrive,
+  Link2,
+  LogIn,
+  QrCode,
   RefreshCw,
+  Smartphone,
+  Trash2,
+  Unlink,
   Upload,
 } from 'lucide-react';
 import type {
@@ -15,6 +23,8 @@ import type {
   FiscalItem,
   LocalBackupBundle,
   StockItem,
+  WarehouseInvite,
+  WarehouseMember,
   WarehouseMeta,
 } from '../types/warehouse';
 import {
@@ -33,19 +43,129 @@ interface UploadReportsViewProps {
   fiscalCount: number;
   isSaving: boolean;
   isFirebaseConnected: boolean;
+  isWarehouseOwner: boolean;
+  currentUserEmail?: string;
   isOnline: boolean;
   hasPendingSync: boolean;
+  activeInvites: WarehouseInvite[];
+  connectedMembers: WarehouseMember[];
+  syncError: string | null;
   onUploadCatalog: (items: CatalogItem[], fileName: string) => Promise<void>;
   onUploadStock: (items: StockItem[], fileName: string) => Promise<void>;
   onUploadFiscal: (items: FiscalItem[], fileName: string) => Promise<void>;
   onLoadSampleBundle: () => Promise<void>;
   onExportBackup: () => void;
   onImportBackup: (bundle: LocalBackupBundle) => Promise<void>;
+  onGoogleLogin: () => Promise<void>;
+  onGenerateInvite: () => Promise<WarehouseInvite>;
+  onRevokeInvite: (code: string) => Promise<void>;
+  onRemoveMember: (memberUid: string) => Promise<void>;
+  onJoinByInvite: (code: string) => Promise<void>;
+  onLeaveSharedWarehouse: () => Promise<void>;
+  onForceRefresh: () => Promise<void>;
 }
 
 interface UploadFeedback {
   type: 'success' | 'error';
   message: string;
+}
+
+function buildInviteUrl(code: string): string {
+  if (typeof window === 'undefined') return `?convite=${encodeURIComponent(code)}`;
+  return `${window.location.origin}${window.location.pathname}?convite=${encodeURIComponent(code)}`;
+}
+
+function InviteQrItem({
+  invite,
+  onRevoke,
+}: {
+  invite: WarehouseInvite;
+  onRevoke: (code: string) => Promise<void>;
+}) {
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
+  const inviteUrl = buildInviteUrl(invite.code);
+
+  useEffect(() => {
+    let active = true;
+    QRCode.toDataURL(inviteUrl, { width: 220, margin: 1, color: { dark: '#0f172a', light: '#ffffff' } })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [inviteUrl]);
+
+  async function copyText(text: string, type: 'code' | 'link') {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedType(type);
+      setTimeout(() => setCopiedType(null), 2000);
+    } catch {
+      // Ignore clipboard errors
+    }
+  }
+
+  return (
+    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center gap-3">
+      {qrDataUrl ? (
+        <div className="p-2 rounded-xl bg-white border border-slate-200 shrink-0">
+          <img
+            src={qrDataUrl}
+            alt={`QR Code para conectar celular (${invite.code})`}
+            className="w-28 h-28 block"
+          />
+        </div>
+      ) : (
+        <div className="w-32 h-32 rounded-xl bg-slate-200 dark:bg-slate-800 flex items-center justify-center shrink-0">
+          <QrCode className="w-8 h-8 text-slate-400" />
+        </div>
+      )}
+
+      <div className="flex-1 min-w-0 w-full space-y-2 text-center sm:text-left">
+        <div>
+          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            Escaneie com a câmera do celular (qualquer conta Google)
+          </div>
+          <div className="font-mono-num text-base font-bold tracking-wider text-slate-900 dark:text-white mt-0.5">
+            {invite.code}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5">
+          <button
+            type="button"
+            onClick={() => copyText(inviteUrl, 'link')}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold"
+          >
+            <Link2 className="w-3 h-3" />
+            {copiedType === 'link' ? 'Link Copiado!' : 'Copiar Link'}
+          </button>
+          <button
+            type="button"
+            onClick={() => copyText(invite.code, 'code')}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-300 dark:hover:bg-slate-700 text-[11px] font-semibold"
+          >
+            <Copy className="w-3 h-3" />
+            {copiedType === 'code' ? 'Copiado!' : 'Código'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onRevoke(invite.code)}
+            aria-label={`Desativar código ${invite.code}`}
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:text-red-400 dark:hover:bg-red-950/40 text-[11px]"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Desativar
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function UploadReportsView({
@@ -55,17 +175,31 @@ export function UploadReportsView({
   fiscalCount,
   isSaving,
   isFirebaseConnected,
+  isWarehouseOwner,
+  currentUserEmail,
   isOnline,
   hasPendingSync,
+  activeInvites,
+  connectedMembers,
+  syncError,
   onUploadCatalog,
   onUploadStock,
   onUploadFiscal,
   onLoadSampleBundle,
   onExportBackup,
   onImportBackup,
+  onGoogleLogin,
+  onGenerateInvite,
+  onRevokeInvite,
+  onRemoveMember,
+  onJoinByInvite,
+  onLeaveSharedWarehouse,
+  onForceRefresh,
 }: UploadReportsViewProps) {
   const [feedback, setFeedback] = useState<UploadFeedback | null>(null);
   const [processingTarget, setProcessingTarget] = useState<string | null>(null);
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [syncBusy, setSyncBusy] = useState(false);
 
   const smartInputRef = useRef<HTMLInputElement>(null);
   const stockInputRef = useRef<HTMLInputElement>(null);
@@ -89,6 +223,10 @@ export function UploadReportsView({
         return;
       }
 
+      const syncSuffix = isFirebaseConnected
+        ? 'enviados para a nuvem (todos os aparelhos conectados recebem em tempo real).'
+        : 'salvos SOMENTE neste aparelho (conecte com Google abaixo para enviar ao celular).';
+
       if (targetType === 'stock') {
         const items = parseStockProductCsv(text);
         if (items.length === 0) {
@@ -97,7 +235,7 @@ export function UploadReportsView({
         await onUploadStock(items, file.name);
         setFeedback({
           type: 'success',
-          message: `Grade STOCK_PRODUCT atualizada: ${items.length} produtos sincronizados de "${file.name}".`,
+          message: `Grade STOCK_PRODUCT atualizada (${items.length} produtos de "${file.name}") e ${syncSuffix}`,
         });
       } else if (targetType === 'cadastro') {
         const items = parseCadastroCsv(text);
@@ -107,7 +245,7 @@ export function UploadReportsView({
         await onUploadCatalog(items, file.name);
         setFeedback({
           type: 'success',
-          message: `Cadastro de Fatores atualizado: ${items.length} SKUs sincronizados de "${file.name}".`,
+          message: `Cadastro de Fatores atualizado (${items.length} SKUs de "${file.name}") e ${syncSuffix}`,
         });
       } else if (targetType === 'fiscal') {
         const items = parseFiscal020502Csv(text);
@@ -117,7 +255,7 @@ export function UploadReportsView({
         await onUploadFiscal(items, file.name);
         setFeedback({
           type: 'success',
-          message: `Relatório Fiscal 02.05.02 atualizado: ${items.length} itens sincronizados de "${file.name}".`,
+          message: `Relatório Fiscal 02.05.02 atualizado (${items.length} itens de "${file.name}") e ${syncSuffix}`,
         });
       }
     } catch (err) {
@@ -217,6 +355,239 @@ export function UploadReportsView({
           Carregar Arquivos Base Ambev
         </button>
       </div>
+
+      {/* Multi-Device Real-Time Sync Warning / Control Card */}
+      {!isFirebaseConnected ? (
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h2 className="text-sm font-bold text-amber-950 dark:text-amber-100">
+                Sincronização em Tempo Real Desativada (Modo Local)
+              </h2>
+              <p className="text-xs text-amber-900/90 dark:text-amber-200/90 leading-relaxed max-w-2xl">
+                Os relatórios importados neste navegador ficam salvos apenas localmente e{' '}
+                <strong>não aparecem no celular</strong>. Entre com uma conta Google no computador e
+                no celular para sincronizar em tempo real (o nome do operador atual é mantido).
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onGoogleLogin()}
+            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 text-xs font-bold rounded-xl hover:bg-slate-800 dark:hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0"
+          >
+            <LogIn className="w-4 h-4" />
+            Ativar Nuvem com Google
+          </button>
+        </div>
+      ) : (
+        <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/80 rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <Smartphone className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Sincronização Computador ↔ Celular ({isWarehouseOwner ? 'Armazém Principal' : 'Armazém Conectado'})
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  Conta ativa: <span className="font-semibold text-slate-800 dark:text-slate-200">{currentUserEmail || 'Google'}</span> · ID:{' '}
+                  <span className="font-mono-num text-[11px]">{meta.id}</span>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={syncBusy}
+                onClick={async () => {
+                  setSyncBusy(true);
+                  setFeedback(null);
+                  try {
+                    await onForceRefresh();
+                    setFeedback({
+                      type: 'success',
+                      message: 'Dados atualizados diretamente do servidor em tempo real.',
+                    });
+                  } catch (err) {
+                    setFeedback({
+                      type: 'error',
+                      message: err instanceof Error ? err.message : 'Falha ao buscar dados do servidor.',
+                    });
+                  } finally {
+                    setSyncBusy(false);
+                  }
+                }}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncBusy ? 'animate-spin' : ''}`} />
+                Buscar Atualizações
+              </button>
+
+              {isWarehouseOwner && (
+                <button
+                  type="button"
+                  disabled={syncBusy}
+                  onClick={async () => {
+                    setSyncBusy(true);
+                    setFeedback(null);
+                    try {
+                      const invite = await onGenerateInvite();
+                      setFeedback({
+                        type: 'success',
+                        message: `QR Code e link criados (${invite.code})! Escaneie com o celular ou clique em "Copiar Link" — qualquer conta Google conecta automaticamente em tempo real.`,
+                      });
+                    } catch (err) {
+                      setFeedback({
+                        type: 'error',
+                        message: err instanceof Error ? err.message : 'Erro ao gerar código de conexão.',
+                      });
+                    } finally {
+                      setSyncBusy(false);
+                    }
+                  }}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl disabled:opacity-50"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  Gerar QR Code / Link p/ Celular
+                </button>
+              )}
+
+              {!isWarehouseOwner && (
+                <button
+                  type="button"
+                  disabled={syncBusy}
+                  onClick={async () => {
+                    setSyncBusy(true);
+                    setFeedback(null);
+                    try {
+                      await onLeaveSharedWarehouse();
+                      setFeedback({
+                        type: 'success',
+                        message: 'Desconectado do armazém compartilhado.',
+                      });
+                    } catch (err) {
+                      setFeedback({
+                        type: 'error',
+                        message: err instanceof Error ? err.message : 'Erro ao desconectar.',
+                      });
+                    } finally {
+                      setSyncBusy(false);
+                    }
+                  }}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 text-xs font-semibold rounded-xl hover:bg-red-100 disabled:opacity-50"
+                >
+                  <Unlink className="w-3.5 h-3.5" />
+                  Desconectar
+                </button>
+              )}
+            </div>
+          </div>
+
+          {syncError && (
+            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-800 dark:text-red-300">
+              Erro de sincronização: {syncError}
+            </div>
+          )}
+
+          {/* Join another warehouse by pairing code */}
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!joinCodeInput.trim()) return;
+              setSyncBusy(true);
+              setFeedback(null);
+              try {
+                await onJoinByInvite(joinCodeInput);
+                setJoinCodeInput('');
+                setFeedback({
+                  type: 'success',
+                  message: 'Aparelho conectado ao armazém compartilhado! Os relatórios agora atualizam em tempo real.',
+                });
+              } catch (err) {
+                setFeedback({
+                  type: 'error',
+                  message: err instanceof Error ? err.message : 'Não foi possível conectar com este código.',
+                });
+              } finally {
+                setSyncBusy(false);
+              }
+            }}
+            className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center gap-2.5"
+          >
+            <label className="text-xs text-slate-600 dark:text-slate-400 shrink-0">
+              Conectar este aparelho ao computador (Código):
+            </label>
+            <div className="flex flex-1 gap-2 max-w-sm">
+              <input
+                type="text"
+                value={joinCodeInput}
+                onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                placeholder="Ex.: A7K9M2P4"
+                maxLength={24}
+                className="flex-1 min-h-[38px] px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono-num uppercase text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+              <button
+                type="submit"
+                disabled={syncBusy || !joinCodeInput.trim()}
+                className="min-h-[38px] px-3.5 py-1.5 bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 text-xs font-semibold rounded-xl disabled:opacity-50"
+              >
+                Conectar
+              </button>
+            </div>
+          </form>
+
+          {/* Owner's active invites & connected mobile devices */}
+          {isWarehouseOwner && (activeInvites.length > 0 || connectedMembers.length > 0) && (
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              {activeInvites.length > 0 && (
+                <div className="space-y-2">
+                  <div className="font-semibold text-slate-700 dark:text-slate-300">
+                    QR Code e links ativos (funciona com qualquer conta Google)
+                  </div>
+                  {activeInvites.map((inv) => (
+                    <InviteQrItem key={inv.code} invite={inv} onRevoke={onRevokeInvite} />
+                  ))}
+                </div>
+              )}
+
+              {connectedMembers.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="font-semibold text-slate-700 dark:text-slate-300">
+                    Contas / Celulares autorizados ({connectedMembers.length})
+                  </div>
+                  {connectedMembers.map((mem) => (
+                    <div
+                      key={mem.memberUid}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900 dark:text-white truncate">
+                          {mem.displayName}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {mem.email}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveMember(mem.memberUid)}
+                        aria-label={`Remover acesso de ${mem.displayName}`}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 dark:hover:text-red-400 shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Last Update Timestamp Summary Banner */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
